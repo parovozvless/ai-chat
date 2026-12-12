@@ -271,7 +271,7 @@
       return `<div class="hero">
         <div class="hero__orb">${ic('sparkles', 46)}</div>
         <h2 class="hero__title">Чем займёмся сегодня?</h2>
-        <p class="hero__sub">${esc(CFG.heroLine || `Спросите что угодно — ${CFG.provider} отвечает почти мгновенно${vision ? ', а ещё понимает картинки' : ''}.`)} История хранится только на этом устройстве.</p>
+        <p class="hero__sub">${esc(CFG.heroLine || `Спросите что угодно — ${settings().provider === 'local' ? 'встроенная Gemma 4 E2B' : CFG.provider} отвечает${settings().provider === 'local' ? '' : ' почти мгновенно'}${vision ? ', а ещё понимает картинки' : ''}.`)} История хранится только на этом устройстве.</p>
         <button class="hero__model" data-action="open-models">
           Модель: <strong>${esc(modelName(modelId))}</strong>
           <span class="icon-btn">${ic('chevron-up-down', 16)}</span>
@@ -1967,8 +1967,7 @@
     Renderer.all();
     resetComposer();
     UI.snackbar('Всё удалено');
-    if (global.Onboarding && global.Providers && !Providers.hasKey()) setTimeout(() => global.Onboarding.show(), 320);
-    else loadModels(true);
+    loadModels(true);
   }
 
   /* ============================================================
@@ -1990,13 +1989,16 @@
     Renderer.sendButton();
     Renderer.composerMeta();
     setTimeout(() => { if (!isMobile()) ta.focus(); }, 120);
-    if (global.Providers && Providers.hasKey()) loadModels(false);
-    else {
-      state.models = global.Providers ? Providers.cachedModels(settings().provider) : FALLBACK_MODELS.slice();
-      if (!state.models.length) state.models = FALLBACK_MODELS.slice();
-      Renderer.header();
-      if (global.Onboarding) setTimeout(() => global.Onboarding.show(), 220);
+    // Auto-select built-in provider by default (no key required).
+    const st = settings();
+    if (!st.provider || (st.provider !== 'local' && !Providers.hasKey(st.provider))) {
+      st.provider = 'local';
+      st.model = st.model || 'gemma-4-e2b-it-q8_0';
+      st.modelByProvider = { ...(st.modelByProvider||{}), local: st.model };
+      Store.save();
     }
+    loadModels(false);
+    // Do not force onboarding for built-in no-key provider.
     updateFilesButton();
     if (global.Sandbox && settings().interpreter) Sandbox.warmup();
 

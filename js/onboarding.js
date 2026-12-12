@@ -93,12 +93,12 @@
       const p = global.Providers ? Providers.get(providerId) : null;
       if (!p) return;
       if (p.id === 'local') {
-        input.placeholder = 'http://127.0.0.1:11434/v1';
-        node.querySelector('#onbKeyLabel').textContent = 'Адрес локального сервера';
+        input.placeholder = 'https://wma-complimentary-narrow-eden.trycloudflare.com/v1';
+        node.querySelector('#onbKeyLabel').textContent = 'Адрес встроенной нейросети';
         stepsHost.innerHTML = `<ol class="onboarding__steps">
-          <li><span>Запустите локальную нейросеть кнопкой на панели чата (или скриптом <code>~/llm-host/run-gemma4-e2b.sh</code>).</span></li>
-          <li><span>Сервер работает на этом компьютере (iGPU/Vulkan). Ключ не нужен.</span></li>
-          <li><span>Адрес по умолчанию: <code>http://127.0.0.1:11434/v1</code> (через локальную очередь).</span></li>
+          <li><span>Встроенная модель уже настроена. Ключ не нужен.</span></li>
+          <li><span>Работает с нашего сервера (Gemma 4 E2B Q8) — доступна из любой точки мира.</span></li>
+          <li><span>Адрес: <code>https://wma-complimentary-narrow-eden.trycloudflare.com/v1</code>.</span></li>
         </ol>`;
       } else {
         input.placeholder = (p.keyPrefix || '') + '…';
@@ -167,7 +167,7 @@
         Store.state.settings.provider = providerId;
         if (!Store.state.settings.keys) Store.state.settings.keys = {};
         if (p && p.id === 'local') {
-          Store.state.settings.localBaseUrl = key || 'http://127.0.0.1:11434/v1';
+          Store.state.settings.localBaseUrl = key || 'https://wma-complimentary-narrow-eden.trycloudflare.com/v1';
         } else {
           Store.state.settings.keys[providerId] = key;
         }

@@ -10,6 +10,19 @@
   /* Fallbacks are only used when /models cannot be reached: the live list wins. */
   const PROVIDERS = [
     {
+      id: 'local',
+      name: 'Встроенная (рекомендуется)',
+      baseUrl: 'https://wma-complimentary-narrow-eden.trycloudflare.com/v1',
+      keyPrefix: '',
+      keyUrl: 'https://wma-complimentary-narrow-eden.trycloudflare.com/health',
+      keyHint: 'Встроенная нейросеть на нашем сервере (Gemma 4 E2B, Q8, iGPU). Ключ не нужен.',
+      blurb: 'Встроенная Gemma 4 E2B (Q8) — работает на нашем сервере, без ключа и лимитов. Рекомендуется.',
+      caps: { streamUsage: false, local: true },
+      fallback: [
+        { id: 'gemma-4-e2b-it-q8_0', name: 'Gemma 4 E2B IT (Q8_0, встроенная, iGPU)', context: 8192, vision: true, tools: true, reasoning: false, free: true },
+      ],
+    },
+    {
       id: 'groq',
       name: 'Groq',
       baseUrl: 'https://api.groq.com/openai/v1',
@@ -85,19 +98,6 @@
         { id: 'mistral-small-latest', name: 'Mistral Small', context: 131072, vision: true, tools: true, reasoning: false },
         { id: 'open-mistral-nemo', name: 'Mistral Nemo', context: 131072, vision: false, tools: true, reasoning: false },
         { id: 'mistral-large-latest', name: 'Mistral Large', context: 131072, vision: true, tools: true, reasoning: false },
-      ],
-    },
-    {
-      id: 'local',
-      name: 'Локально (llama.cpp)',
-      baseUrl: 'http://127.0.0.1:11434/v1',
-      keyPrefix: '',
-      keyUrl: '',
-      keyHint: 'Локальный сервер не требует ключа. Запустите llama-server и укажите адрес.',
-      blurb: 'Своя модель на этом компьютере (iGPU/Vulkan). Без лимитов провайдера и без отправки данных наружу.',
-      caps: { streamUsage: false, local: true },
-      fallback: [
-        { id: 'gemma-4-e2b-it-q8_0', name: 'Gemma 4 E2B IT (Q8_0, local, iGPU)', context: 8192, vision: true, tools: true, reasoning: false, free: true },
       ],
     },
   ];
@@ -258,6 +258,12 @@
       const s = store();
       const custom = s && s.localBaseUrl ? String(s.localBaseUrl).trim() : '';
       if (p.id === 'local' && custom) return custom.replace(/\/+$/, '');
+      // built-in remote endpoint (default) with localhost fallback when browsing from the host
+      if (p.id === 'local') {
+        const host = (global.location && location.hostname) || '';
+        if (host === 'localhost' || host === '127.0.0.1') return 'http://127.0.0.1:11434/v1';
+        return p.baseUrl.replace(/\/+$/, '');
+      }
       return p.baseUrl.replace(/\/+$/, '');
     },
 

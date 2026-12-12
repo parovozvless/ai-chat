@@ -9,11 +9,11 @@
   const DEFAULT_MODEL = 'openai/gpt-oss-120b';
 
   const DEFAULT_SETTINGS = {
-    provider: 'groq',
+    provider: 'local',
     keys: { groq: '', openrouter: '', google: '', cerebras: '', mistral: '' },
     persistKey: true,
-    model: DEFAULT_MODEL,
-    modelByProvider: {},
+    model: 'gemma-4-e2b-it-q8_0',
+    modelByProvider: { local: 'gemma-4-e2b-it-q8_0' },
     theme: 'system',            // system | light | dark
     seedColor: '#4D6BFE',
     designVersion: 2,
@@ -29,7 +29,7 @@
     fontScale: 1,
     sidebarCollapsed: false,
     baseUrl: '',
-    localBaseUrl: 'http://127.0.0.1:11434/v1',
+    localBaseUrl: 'https://wma-complimentary-narrow-eden.trycloudflare.com/v1',
 
     /* Web search */
     search: true,
