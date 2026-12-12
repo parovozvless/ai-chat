@@ -1538,7 +1538,7 @@ body.is-native .md, body.is-native #input, body.is-native .title-input, body.is-
   height: 44px; padding: 0 12px; gap: 9px;
   border-radius: 10px;
   background: var(--primary-container);
-  color: var(--primary);
+  color: var(--on-primary-container);
   font-size: 13.5px; font-weight: 600;
   box-shadow: none;
 }
@@ -1978,7 +1978,7 @@ html[data-theme="dark"] .composer { background: var(--surface-container-low); }
 .search-pill:hover { background: var(--surface-container); color: var(--on-surface); }
 .search-pill.is-on {
   background: var(--primary-container);
-  color: var(--primary);
+  color: var(--on-primary-container);
   border-color: transparent;
 }
 .composer__hint { font-size: 10.5px; opacity: 1; color: var(--on-surface-variant); }
@@ -2081,7 +2081,7 @@ html[data-theme="dark"] .seg button.is-selected { background: var(--surface-cont
 .modelrow__id { font-size: 10.5px; }
 .modelrow.is-selected .modelrow__id { color: color-mix(in srgb, var(--on-primary-container) 70%, transparent); }
 .badge { border-radius: 5px; font-size: 9.5px; }
-.badge--accent { background: color-mix(in srgb, var(--primary) 12%, transparent); color: var(--primary); }
+.badge--accent { background: color-mix(in srgb, var(--primary) 12%, transparent); color: var(--on-primary-container); }
 .modelrow.is-selected .badge { background: color-mix(in srgb, var(--primary) 14%, transparent); color: var(--on-primary-container); }
 
 .menu {
