@@ -1,5 +1,5 @@
-/* Material You dynamic color from a seed hex, in OKLCH space.
-   Produces tonal palettes (0..100) and a light/dark M3 color scheme. */
+/* Theme tokens from a seed hex, in OKLCH space.
+   Neutral surfaces stay calm and readable; the seed becomes the single accent. */
 (function (global) {
   'use strict';
 
@@ -11,7 +11,7 @@
   function hexToRgb(hex) {
     let h = String(hex || '').trim().replace(/^#/, '');
     if (h.length === 3) h = h.split('').map((c) => c + c).join('');
-    if (!/^[0-9a-fA-F]{6}$/.test(h)) return { r: 103, g: 80, b: 164 };
+    if (!/^[0-9a-fA-F]{6}$/.test(h)) return { r: 77, g: 107, b: 254 };
     return { r: parseInt(h.slice(0, 2), 16), g: parseInt(h.slice(2, 4), 16), b: parseInt(h.slice(4, 6), 16) };
   }
   const rgbToHex = (r, g, b) =>
@@ -115,41 +115,20 @@
     return { seed: seedHex.toUpperCase(), h, primary, secondary, tertiary, neutral, neutralVariant, error };
   }
 
-  /* ---- M3 scheme tokens ---- */
-  function schemeFromPalettes(p, dark) {
-    const t = (pal, tone) => pal[tone];
-    const sc = dark
-      ? {
-          primary: t(p.primary, 80), onPrimary: t(p.primary, 20), primaryContainer: t(p.primary, 30), onPrimaryContainer: t(p.primary, 90),
-          secondary: t(p.secondary, 80), onSecondary: t(p.secondary, 20), secondaryContainer: t(p.secondary, 30), onSecondaryContainer: t(p.secondary, 90),
-          tertiary: t(p.tertiary, 80), onTertiary: t(p.tertiary, 20), tertiaryContainer: t(p.tertiary, 30), onTertiaryContainer: t(p.tertiary, 90),
-          error: t(p.error, 80), onError: t(p.error, 20), errorContainer: t(p.error, 30), onErrorContainer: t(p.error, 90),
-          surface: t(p.neutral, 6), surfaceDim: t(p.neutral, 6), surfaceBright: t(p.neutral, 24),
-          surfaceContainerLowest: t(p.neutral, 4), surfaceContainerLow: t(p.neutral, 10), surfaceContainer: t(p.neutral, 12),
-          surfaceContainerHigh: t(p.neutral, 17), surfaceContainerHighest: t(p.neutral, 22),
-          onSurface: t(p.neutral, 90), onSurfaceVariant: t(p.neutralVariant, 80),
-          outline: t(p.neutralVariant, 60), outlineVariant: t(p.neutralVariant, 30),
-          inverseSurface: t(p.neutral, 90), inverseOnSurface: t(p.neutral, 20), inversePrimary: t(p.primary, 40),
-          scrim: '#000000', shadow: '#000000',
-        }
-      : {
-          primary: t(p.primary, 40), onPrimary: t(p.primary, 100), primaryContainer: t(p.primary, 90), onPrimaryContainer: t(p.primary, 10),
-          secondary: t(p.secondary, 40), onSecondary: t(p.secondary, 100), secondaryContainer: t(p.secondary, 90), onSecondaryContainer: t(p.secondary, 10),
-          tertiary: t(p.tertiary, 40), onTertiary: t(p.tertiary, 100), tertiaryContainer: t(p.tertiary, 90), onTertiaryContainer: t(p.tertiary, 10),
-          error: t(p.error, 40), onError: t(p.error, 100), errorContainer: t(p.error, 90), onErrorContainer: t(p.error, 10),
-          surface: t(p.neutral, 98), surfaceDim: t(p.neutral, 87), surfaceBright: t(p.neutral, 98),
-          surfaceContainerLowest: '#FFFFFF', surfaceContainerLow: t(p.neutral, 96), surfaceContainer: t(p.neutral, 94),
-          surfaceContainerHigh: t(p.neutral, 92), surfaceContainerHighest: t(p.neutral, 90),
-          onSurface: t(p.neutral, 10), onSurfaceVariant: t(p.neutralVariant, 30),
-          outline: t(p.neutralVariant, 50), outlineVariant: t(p.neutralVariant, 80),
-          inverseSurface: t(p.neutral, 20), inverseOnSurface: t(p.neutral, 95), inversePrimary: t(p.primary, 80),
-          scrim: '#000000', shadow: '#000000',
-        };
-    sc.primaryFixed = t(p.primary, 90); sc.primaryFixedDim = t(p.primary, 80);
-    sc.primaryFixedSoft = mixHex(t(p.primary, 90), t(p.primary, 80), 0.35);
-    sc.secondaryFixed = t(p.secondary, 90);
-    sc.tertiaryFixed = t(p.tertiary, 90);
-    return sc;
+  /* Relative luminance and contrast, used to keep the accent readable. */
+  function relLuminance(hex) {
+    const { r, g, b } = hexToRgb(hex);
+    return 0.2126 * toLin(r / 255) + 0.7152 * toLin(g / 255) + 0.0722 * toLin(b / 255);
+  }
+  function contrast(a, b) {
+    const la = relLuminance(a), lb = relLuminance(b);
+    return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+  }
+  function readable(hex, bg, min) {
+    let out = hex;
+    const target = relLuminance(bg) > 0.5 ? '#11141B' : '#FFFFFF';
+    for (let i = 0; i < 12 && contrast(out, bg) < min; i++) out = mixHex(out, target, 0.1);
+    return out;
   }
 
   function mixHex(a, b, t) {
@@ -157,8 +136,76 @@
     return rgbToHex(A.r + (B.r - A.r) * t, A.g + (B.g - A.g) * t, A.b + (B.b - A.b) * t);
   }
 
+  /* ---- App scheme ----
+     Light: white canvas, near-white panels, one vivid accent from the seed.
+     Dark: deep graphite canvas, softer accent. Values are hand-tuned so the
+     interface stays neutral even when the user picks a bright seed color. */
+  function schemeFromPalettes(p, dark) {
+    const seed = p.seed;
+    const primary = dark
+      ? mixHex(seed, '#FFFFFF', 0.36)
+      : readable(seed, '#FFFFFF', 4.2);
+    const primaryContainer = dark
+      ? mixHex(seed, '#17191E', 0.62)
+      : mixHex(seed, '#FFFFFF', 0.9);
+    const onPrimaryContainer = dark
+      ? mixHex(seed, '#FFFFFF', 0.8)
+      : mixHex(seed, '#10131A', 0.52);
+    const tertiarySeed = mixHex(seed, '#8B5CF6', 0.62);
+    const tertiary = dark ? mixHex(tertiarySeed, '#FFFFFF', 0.4) : readable(tertiarySeed, '#FFFFFF', 4.2);
+
+    const light = {
+      primary, onPrimary: '#FFFFFF',
+      primaryContainer, onPrimaryContainer,
+      secondary: '#586171', onSecondary: '#FFFFFF',
+      secondaryContainer: '#EEF1F6', onSecondaryContainer: '#1D2430',
+      tertiary, onTertiary: '#FFFFFF',
+      tertiaryContainer: mixHex(tertiary, '#FFFFFF', 0.88),
+      onTertiaryContainer: mixHex(tertiary, '#10131A', 0.5),
+      error: '#D14343', onError: '#FFFFFF',
+      errorContainer: '#FDECEC', onErrorContainer: '#7A1E1E',
+      surface: '#FFFFFF', surfaceDim: '#F3F5F8', surfaceBright: '#FFFFFF',
+      surfaceContainerLowest: '#FFFFFF', surfaceContainerLow: '#F8F9FB',
+      surfaceContainer: '#F1F3F7', surfaceContainerHigh: '#E9ECF2',
+      surfaceContainerHighest: '#E1E5EC',
+      onSurface: '#1B1F27', onSurfaceVariant: '#646C7A',
+      outline: '#A9B0BD', outlineVariant: '#E4E8EF',
+      inverseSurface: '#2A2F3A', inverseOnSurface: '#F5F7FA',
+      inversePrimary: mixHex(seed, '#FFFFFF', 0.55),
+      scrim: '#0B0E14', shadow: '#0B0E14',
+    };
+    const deep = {
+      primary, onPrimary: '#0E1424',
+      primaryContainer, onPrimaryContainer,
+      secondary: '#B7C0CE', onSecondary: '#1D2430',
+      secondaryContainer: '#262B35', onSecondaryContainer: '#E6EAF2',
+      tertiary, onTertiary: '#140F2B',
+      tertiaryContainer: mixHex(tertiary, '#17191E', 0.68),
+      onTertiaryContainer: mixHex(tertiary, '#FFFFFF', 0.78),
+      error: '#F08A8A', onError: '#3A0E0E',
+      errorContainer: '#3A1D1F', onErrorContainer: '#FFD9D9',
+      surface: '#17191E', surfaceDim: '#17191E', surfaceBright: '#2B303A',
+      surfaceContainerLowest: '#121419', surfaceContainerLow: '#1B1E24',
+      surfaceContainer: '#22262E', surfaceContainerHigh: '#2A2F38',
+      surfaceContainerHighest: '#333944',
+      onSurface: '#E9ECF2', onSurfaceVariant: '#A2AAB8',
+      outline: '#6B7482', outlineVariant: '#323842',
+      inverseSurface: '#E9ECF2', inverseOnSurface: '#1B1F27',
+      inversePrimary: mixHex(seed, '#17191E', 0.1),
+      scrim: '#000000', shadow: '#000000',
+    };
+    const sc = dark ? deep : light;
+    sc.primaryFixed = primaryContainer;
+    sc.primaryFixedDim = mixHex(primary, '#FFFFFF', 0.45);
+    sc.primaryFixedSoft = mixHex(primaryContainer, primary, 0.18);
+    sc.secondaryFixed = dark ? '#2A2F38' : '#F1F3F7';
+    sc.tertiaryFixed = dark ? '#2E2748' : '#F2EEFF';
+    return sc;
+  }
+
   function scheme(seedHex, dark) {
-    return schemeFromPalettes(build(seedHex), !!dark);
+    const seed = rgbToHex(hexToRgb(seedHex).r, hexToRgb(seedHex).g, hexToRgb(seedHex).b);
+    return schemeFromPalettes({ seed }, !!dark);
   }
 
   const Palette = { scheme, build, mixHex, rgbToHex, seedLch, hexToRgb };

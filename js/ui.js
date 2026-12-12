@@ -420,7 +420,7 @@
   };
 
   /* ============================ settings ============================ */
-  const SEEDS = ['#6750A4', '#006A6A', '#2E7D32', '#1A73E8', '#FF8A65', '#F2B705', '#B3261E', '#8E24AA'];
+  const SEEDS = ['#4D6BFE', '#1A73E8', '#006A6A', '#2E7D32', '#FF8A65', '#F2B705', '#B3261E', '#8E24AA'];
 
   UI.settingsSheet = function (opts) {
     const o = opts || {};
@@ -488,7 +488,7 @@
       const currentModel = models.find((m) => m.id === s.model) || { name: s.model, id: s.model };
       body.innerHTML = `
         ${section('Оформление', 'palette', `
-          <div class="set-row"><div class="set-row__text"><span class="set-row__title">Тема</span><span class="set-row__desc">Material You, светлая или тёмная</span></div>
+          <div class="set-row"><div class="set-row__text"><span class="set-row__title">Тема</span><span class="set-row__desc">Светлая, тёмная или как в системе</span></div>
             <div class="seg" id="themeSeg">
               <button data-theme-opt="system" class="${theme === 'system' ? 'is-selected' : ''}" title="Как в системе">${ic('monitor', 15)}</button>
               <button data-theme-opt="light" class="${theme === 'light' ? 'is-selected' : ''}" title="Светлая">${ic('sun', 15)}</button>
@@ -496,7 +496,7 @@
             </div>
           </div>
           <div class="set-row set-row--stack">
-            <div class="set-row__text"><span class="set-row__title">Цвет системы</span><span class="set-row__desc">Из него строится вся палитра</span></div>
+            <div class="set-row__text"><span class="set-row__title">Акцентный цвет</span><span class="set-row__desc">Кнопки, ссылки и активные элементы</span></div>
             <div class="sweep" id="seedSweep">
               ${SEEDS.map((c) => `<button class="swatch ${c.toLowerCase() === String(s.seedColor).toLowerCase() ? 'is-selected' : ''}" style="background:${c};--swatch-color:${c}" data-seed="${c}" aria-label="${c}"><span class="swatch__check">${ic('check', 17)}</span></button>`).join('')}
               <label class="swatch swatch--custom" title="Свой цвет">

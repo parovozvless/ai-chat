@@ -15,7 +15,8 @@
     model: DEFAULT_MODEL,
     modelByProvider: {},
     theme: 'system',            // system | light | dark
-    seedColor: '#6750A4',
+    seedColor: '#4D6BFE',
+    designVersion: 2,
     temperature: 0.7,
     topP: 1,
     maxTokens: 4096,
@@ -135,6 +136,11 @@
       st.settings.searchKeys = { ...base.settings.searchKeys, ...((loaded && loaded.settings && loaded.settings.searchKeys) || {}) };
       if (st.settings.searchEngine !== 'free' && st.settings.searchEngine !== 'tavily' && st.settings.searchEngine !== 'serper') {
         st.settings.searchEngine = 'auto';
+      }
+      // One-time move from the old purple default to the blue brand accent.
+      if (!(loaded && loaded.settings && loaded.settings.designVersion)) {
+        if (String(st.settings.seedColor).toUpperCase() === '#6750A4') st.settings.seedColor = '#4D6BFE';
+        st.settings.designVersion = 2;
       }
       st.settings.modelByProvider = { ...((loaded && loaded.settings && loaded.settings.modelByProvider) || {}) };
       if (!st.settings.clientId) st.settings.clientId = uid();
