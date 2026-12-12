@@ -1,7 +1,7 @@
 {
   "name": "AI Chat",
   "short_name": "AI Chat",
-  "description": "Чат с бесплатными нейросетями и интерпретатор кода: файлы, графики, xlsx",
+  "description": "Чат с бесплатными нейросетями, поиск в интернете и интерпретатор кода: файлы, графики, xlsx",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",

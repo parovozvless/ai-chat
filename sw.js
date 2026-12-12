@@ -1,5 +1,5 @@
 /* Offline app shell. API calls and other origins always go to the network. */
-const CACHE = 'ai-chat-shell-v7';
+const CACHE = 'ai-chat-shell-v8';
 const SHELL = [
   './',
   './index.html',
@@ -10,6 +10,7 @@ const SHELL = [
   './js/store.js',
   './js/providers.js',
   './js/api.js',
+  './js/search.js',
   './js/files.js',
   './js/sandbox.js',
   './js/agent.js',

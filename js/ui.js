@@ -557,6 +557,47 @@
           ${key ? `<div class="set-row"><div class="set-row__text"><span class="set-row__title">Забыть ключ</span><span class="set-row__desc">Удалить ключ ${esc(prov ? prov.name : '')} с этого устройства</span></div><button class="btn btn--text btn--danger" data-act="forget-key">Удалить</button></div>` : ''}
           `;
         })())}
+        ${section('Поиск в интернете', 'globe', `
+          ${switchRow('search', 'Искать в интернете', 'Модель может искать в вебе и открывать страницы')}
+          ${switchRow('searchShowSources', 'Показывать источники', 'Блок ссылок под ответом')}
+          <div class="set-row">
+            <div class="set-row__text"><span class="set-row__title">Поисковик</span><span class="set-row__desc">Бесплатные работают без ключей</span></div>
+            <select class="input set-select" id="searchEngineSel">
+              <option value="auto" ${s.searchEngine === 'auto' ? 'selected' : ''}>Авто</option>
+              <option value="free" ${s.searchEngine === 'free' ? 'selected' : ''}>Только бесплатные</option>
+              <option value="tavily" ${s.searchEngine === 'tavily' ? 'selected' : ''}>Tavily по ключу</option>
+              <option value="serper" ${s.searchEngine === 'serper' ? 'selected' : ''}>Google (Serper) по ключу</option>
+            </select>
+          </div>
+          <div class="set-note">
+            <div>Без ключей: Bing и Википедия через бесплатный Jina Reader. Запросы идут из браузера напрямую, без нашего сервера.</div>
+          </div>
+          <div class="set-row set-row--stack">
+            <div class="set-row__text"><span class="set-row__title">Tavily API-ключ</span><span class="set-row__desc">Необязательно · бесплатный тариф · <a href="https://app.tavily.com" target="_blank" rel="noopener">получить</a></span></div>
+            <div class="keyfield">
+              <input class="input search-key" data-search-key="tavily" type="password" value="${esc((s.searchKeys && s.searchKeys.tavily) || '')}" autocomplete="off" spellcheck="false" placeholder="tvly-…">
+              <button class="icon-btn" data-act="toggle-search-key" title="Показать">${ic('globe', 18)}</button>
+            </div>
+          </div>
+          <div class="set-row set-row--stack">
+            <div class="set-row__text"><span class="set-row__title">Serper API-ключ</span><span class="set-row__desc">Необязательно · Google-выдача · <a href="https://serper.dev" target="_blank" rel="noopener">получить</a></span></div>
+            <div class="keyfield">
+              <input class="input search-key" data-search-key="serper" type="password" value="${esc((s.searchKeys && s.searchKeys.serper) || '')}" autocomplete="off" spellcheck="false" placeholder="ключ…">
+              <button class="icon-btn" data-act="toggle-search-key" title="Показать">${ic('globe', 18)}</button>
+            </div>
+          </div>
+          <div class="set-row set-row--stack">
+            <div class="set-row__text"><span class="set-row__title">Jina API-ключ</span><span class="set-row__desc">Необязательно · выше лимит бесплатных запросов</span></div>
+            <div class="keyfield">
+              <input class="input search-key" data-search-key="jina" type="password" value="${esc((s.searchKeys && s.searchKeys.jina) || '')}" autocomplete="off" spellcheck="false" placeholder="jina_…">
+              <button class="icon-btn" data-act="toggle-search-key" title="Показать">${ic('globe', 18)}</button>
+            </div>
+          </div>
+          <div class="set-row">
+            <div class="set-row__text"><span class="set-row__title">Проверить поиск</span><span class="set-row__desc" id="searchStatus">${s.search ? 'Найдём пару страниц про OpenAI' : 'Поиск выключен'}</span></div>
+            <button class="btn btn--tonal" data-act="test-search" ${s.search ? '' : 'disabled'}>Проверить</button>
+          </div>
+        `)}
         ${section('Интерпретатор кода', 'code', `
           ${switchRow('interpreter', 'Агент с файлами', 'Модель может запускать Python, строить графики и создавать файлы')}
           <div class="set-row">
@@ -726,6 +767,46 @@
         s.sandbox = sandboxSel.value;
         patch({ sandbox: s.sandbox });
       });
+      const searchEngineSel = node.querySelector('#searchEngineSel');
+      if (searchEngineSel) searchEngineSel.addEventListener('change', () => {
+        s.searchEngine = searchEngineSel.value;
+        patch({ searchEngine: s.searchEngine });
+      });
+      node.querySelectorAll('.search-key').forEach((inp) => {
+        const name = inp.getAttribute('data-search-key');
+        inp.addEventListener('input', () => {
+          if (!s.searchKeys) s.searchKeys = {};
+          s.searchKeys[name] = inp.value.trim();
+          s.persistKey = true;
+          Store.save();
+        });
+        const btn = inp.parentElement.querySelector('[data-act="toggle-search-key"]');
+        if (btn) btn.addEventListener('click', () => {
+          inp.type = inp.type === 'password' ? 'text' : 'password';
+        });
+      });
+      const testSearch = node.querySelector('[data-act="test-search"]');
+      if (testSearch) testSearch.addEventListener('click', async () => {
+        const status = node.querySelector('#searchStatus');
+        if (!global.Search) { status.textContent = 'Поиск не загрузился — обновите страницу'; return; }
+        testSearch.disabled = true;
+        status.textContent = 'Ищем…';
+        try {
+          const out = await Search.search({ query: 'OpenAI', count: 3 }, {});
+          const r = out.result || {};
+          if (r.ok && r.sources && r.sources.length) {
+            const hosts = r.sources.slice(0, 3).map((x) => {
+              try { return new URL(x.url).hostname.replace(/^www\./, ''); } catch (e) { return x.url; }
+            });
+            status.textContent = `Работает · ${r.sources.length} результатов · ${hosts.join(', ')}`;
+          } else {
+            status.textContent = (r.error || 'Ничего не нашлось') + ' — проверьте ключ или попробуйте позже';
+          }
+        } catch (err) {
+          status.textContent = err.message || 'Ошибка поиска';
+        }
+        testSearch.disabled = false;
+      });
       const remoteUrl = node.querySelector('#remoteUrl');
       if (remoteUrl) remoteUrl.addEventListener('change', () => {
         s.remoteUrl = remoteUrl.value.trim();
@@ -771,6 +852,7 @@
         if (!ok) return;
         Store.clearAll();
         Store.state.settings.keys = {};
+        Store.state.settings.searchKeys = { jina: '', tavily: '', serper: '' };
         Store.save(true);
         UI.closeOverlay(true);
         if (global.App) App.hardReset();
@@ -778,7 +860,7 @@
       node.querySelector('[data-act="reset"]').addEventListener('click', async () => {
         const ok = await UI.confirm({ title: 'Сбросить настройки?', text: 'Оформление, параметры генерации и ключи вернутся к значениям по умолчанию. Чаты останутся.', confirmText: 'Сбросить' });
         if (!ok) return;
-        Store.state.settings = { ...DEFAULT_SETTINGS, keys: { ...Store.state.settings.keys }, clientId: Store.state.settings.clientId, extendedUsage: Store.state.settings.extendedUsage || { date: '', count: 0 }, favorites: [] };
+        Store.state.settings = { ...DEFAULT_SETTINGS, keys: { ...Store.state.settings.keys }, searchKeys: { ...(Store.state.settings.searchKeys || {}) }, clientId: Store.state.settings.clientId, extendedUsage: Store.state.settings.extendedUsage || { date: '', count: 0 }, favorites: [] };
         Store.save(true);
         s = Store.state.settings;
         render();

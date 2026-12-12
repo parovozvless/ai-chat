@@ -5,6 +5,7 @@
   const KEY = 'ai-chat-state-v2';
   const LEGACY_KEY = 'groq-chat-state-v1';
   const KEYS_SESSION = 'ai-chat-keys-session';
+  const SEARCH_KEYS_SESSION = 'ai-chat-search-keys-session';
   const DEFAULT_MODEL = 'openai/gpt-oss-120b';
 
   const DEFAULT_SETTINGS = {
@@ -27,6 +28,12 @@
     fontScale: 1,
     sidebarCollapsed: false,
     baseUrl: '',
+
+    /* Web search */
+    search: true,
+    searchShowSources: true,
+    searchEngine: 'auto',       // auto | free | tavily | serper
+    searchKeys: { jina: '', tavily: '', serper: '' },
 
     /* Code interpreter */
     interpreter: true,
@@ -52,7 +59,17 @@
     _dirty: false,
 
     defaults() {
-      return { version: 2, settings: { ...DEFAULT_SETTINGS, keys: { ...DEFAULT_SETTINGS.keys }, modelByProvider: {} }, chats: [], activeChatId: null };
+      return {
+        version: 2,
+        settings: {
+          ...DEFAULT_SETTINGS,
+          keys: { ...DEFAULT_SETTINGS.keys },
+          searchKeys: { ...DEFAULT_SETTINGS.searchKeys },
+          modelByProvider: {},
+        },
+        chats: [],
+        activeChatId: null,
+      };
     },
 
     async init() {
@@ -93,6 +110,10 @@
           if (sk) this.state.settings.keys.groq = sk;
         } catch (e) { /* ignore */ }
       }
+      try {
+        const searchSession = JSON.parse(sessionStorage.getItem(SEARCH_KEYS_SESSION) || 'null');
+        if (searchSession) this.state.settings.searchKeys = { ...this.state.settings.searchKeys, ...searchSession };
+      } catch (e) { /* ignore */ }
       return this.state;
     },
 
@@ -111,6 +132,10 @@
       const st = { ...base, ...(loaded || {}) };
       st.settings = { ...base.settings, ...((loaded && loaded.settings) || {}) };
       st.settings.keys = { ...base.settings.keys, ...((loaded && loaded.settings && loaded.settings.keys) || {}) };
+      st.settings.searchKeys = { ...base.settings.searchKeys, ...((loaded && loaded.settings && loaded.settings.searchKeys) || {}) };
+      if (st.settings.searchEngine !== 'free' && st.settings.searchEngine !== 'tavily' && st.settings.searchEngine !== 'serper') {
+        st.settings.searchEngine = 'auto';
+      }
       st.settings.modelByProvider = { ...((loaded && loaded.settings && loaded.settings.modelByProvider) || {}) };
       if (!st.settings.clientId) st.settings.clientId = uid();
       if (!st.settings.extendedUsage || typeof st.settings.extendedUsage !== 'object') {
@@ -172,11 +197,15 @@
         const payload = JSON.parse(JSON.stringify(this.state));
         if (payload.settings) {
           const keys = payload.settings.keys || {};
+          const searchKeys = payload.settings.searchKeys || {};
           if (payload.settings.persistKey === false) {
             payload.settings.keys = {};
+            payload.settings.searchKeys = {};
             try { sessionStorage.setItem(KEYS_SESSION, JSON.stringify(keys)); } catch (e) { /* ignore */ }
+            try { sessionStorage.setItem(SEARCH_KEYS_SESSION, JSON.stringify(searchKeys)); } catch (e) { /* ignore */ }
           } else {
             try { sessionStorage.removeItem(KEYS_SESSION); } catch (e) { /* ignore */ }
+            try { sessionStorage.removeItem(SEARCH_KEYS_SESSION); } catch (e) { /* ignore */ }
           }
           delete payload.settings.apiKey;
         }
@@ -266,10 +295,12 @@
 
     clearAll() {
       const keys = { ...this.state.settings.keys };
+      const searchKeys = { ...(this.state.settings.searchKeys || {}) };
       const clientId = this.state.settings.clientId;
       const extendedUsage = { ...(this.state.settings.extendedUsage || {}) };
       this.state = this.defaults();
       this.state.settings.keys = keys;
+      this.state.settings.searchKeys = searchKeys;
       this.state.settings.clientId = clientId || this.state.settings.clientId;
       this.state.settings.extendedUsage = extendedUsage;
       this.save(true);
@@ -280,7 +311,15 @@
         app: 'ai-chat',
         version: 2,
         exportedAt: new Date().toISOString(),
-        settings: { ...this.state.settings, keys: {}, unlockCode: '', unlockToken: '', clientId: '', extendedUsage: null },
+        settings: {
+          ...this.state.settings,
+          keys: {},
+          searchKeys: {},
+          unlockCode: '',
+          unlockToken: '',
+          clientId: '',
+          extendedUsage: null,
+        },
         chats: this.state.chats,
       };
     },
@@ -290,10 +329,11 @@
       const settings = { ...this.state.settings };
       if (data.settings && typeof data.settings === 'object') {
         const keys = { ...settings.keys };
+        const searchKeys = { ...(settings.searchKeys || {}) };
         const clientId = settings.clientId;
         const extendedUsage = settings.extendedUsage;
         Object.assign(settings, data.settings, {
-          keys, clientId, extendedUsage, unlockCode: '', unlockToken: '',
+          keys, searchKeys, clientId, extendedUsage, unlockCode: '', unlockToken: '',
         });
       }
       const chats = data.chats.filter((c) => c && c.id).map((c) => ({

@@ -290,6 +290,13 @@
 
     composerMeta() {
       $('#modelPillName').textContent = modelName(currentModelId());
+      const pill = $('#searchPill');
+      if (pill) {
+        const on = !!settings().search;
+        pill.classList.toggle('is-on', on);
+        pill.setAttribute('aria-pressed', on ? 'true' : 'false');
+        pill.title = on ? 'Веб-поиск включён' : 'Веб-поиск выключен';
+      }
       const hint = $('#composerHint');
       if (!hint) return;
       if (state.streaming) hint.textContent = 'Генерация… Esc — остановить';
@@ -372,6 +379,8 @@
     if (msg.steps) bits.push(`<span class="stat">${ic('code', 13)} ${msg.steps} ${plural(msg.steps, 'шаг', 'шага', 'шагов')}</span>`);
     const fileCount = (msg.parts || []).reduce((n, p) => n + (p.type === 'tool' ? (p.files || []).length : 0), 0);
     if (fileCount) bits.push(`<span class="stat">${ic('file', 13)} ${fileCount} ${plural(fileCount, 'файл', 'файла', 'файлов')}</span>`);
+    const sourceCount = collectSources(msg.parts).length;
+    if (sourceCount) bits.push(`<span class="stat">${ic('globe', 13)} ${sourceCount} ${plural(sourceCount, 'источник', 'источника', 'источников')}</span>`);
     if (msg.contextDropped) bits.push(`<span class="stat" title="Старые сообщения не поместились в контекст">${ic('info', 13)} сокращено</span>`);
     if (msg.aborted) bits.push('<span class="stat">остановлено</span>');
     return bits.length ? `<div class="msg__stats">${bits.join('')}</div>` : '';
@@ -383,13 +392,20 @@
     list_files: { label: 'Список файлов', icon: 'file', lang: '' },
     read_file: { label: 'Чтение файла', icon: 'file', lang: '' },
     write_file: { label: 'Запись файла', icon: 'file', lang: '' },
+    web_search: { label: 'Поиск в интернете', icon: 'search', lang: '' },
+    open_url: { label: 'Открываю страницу', icon: 'globe', lang: '' },
   };
 
   function stepStatus(part) {
     if (part.status === 'error') return 'ошибка';
     if (part.status === 'stopped') return 'остановлено';
     if (part.status === 'running') return part.meta ? esc(part.meta) : 'выполняется…';
-    if (part.status === 'done') return 'готово';
+    if (part.status === 'done') {
+      const n = (part.sources || []).length;
+      if (part.tool === 'web_search' && n) return n + ' ' + plural(n, 'источник', 'источника', 'источников');
+      if (part.tool === 'open_url' && n) return 'прочитано';
+      return 'готово';
+    }
     return 'в очереди';
   }
 
@@ -404,6 +420,61 @@
     </button>`).join('')}</div>`;
   }
 
+  function sourceHost(url) {
+    try { return new URL(url).hostname.replace(/^www\./, ''); } catch (e) { return ''; }
+  }
+
+  function sourceKey(url) {
+    try {
+      const u = new URL(url);
+      u.hash = '';
+      ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'fbclid', 'gclid', 'yclid'].forEach((k) => u.searchParams.delete(k));
+      return u.href.replace(/\/$/, '').toLowerCase();
+    } catch (e) {
+      return String(url || '').toLowerCase();
+    }
+  }
+
+  function collectSources(parts) {
+    const seen = new Set();
+    const out = [];
+    (parts || []).forEach((p) => {
+      if (!p || p.type !== 'tool') return;
+      (p.sources || []).forEach((s) => {
+        if (!s || !s.url) return;
+        const k = sourceKey(s.url);
+        if (!k || seen.has(k)) return;
+        seen.add(k);
+        out.push(s);
+      });
+    });
+    return out.slice(0, 12);
+  }
+
+  function stepSourcesHTML(part) {
+    const list = (part.sources || []).slice(0, 8);
+    if (!list.length) return '';
+    return `<div class="step__sources">${list.map((s) => `<a class="step__source" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer" title="${esc(s.snippet || s.url)}">
+      <span class="step__source-title">${esc(s.title || sourceHost(s.url))}</span>
+      <span class="step__source-host">${esc(sourceHost(s.url))}</span>
+    </a>`).join('')}</div>`;
+  }
+
+  function sourcesHTML(list) {
+    if (!list.length || settings().searchShowSources === false) return '';
+    return `<div class="sources">
+      <div class="sources__head"><span class="sources__icon">${ic('globe', 15)}</span>Источники<span class="sources__count">${list.length}</span></div>
+      <div class="sources__list">${list.map((s, i) => `<a class="source" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer" title="${esc(s.snippet || s.title || s.url)}">
+        <span class="source__num">${i + 1}</span>
+        <span class="source__main">
+          <span class="source__title">${esc(s.title || sourceHost(s.url))}</span>
+          <span class="source__host">${esc(sourceHost(s.url))}${s.provider ? ' · ' + esc(s.provider) : ''}</span>
+        </span>
+        <span class="source__open">${ic('external', 14)}</span>
+      </a>`).join('')}</div>
+    </div>`;
+  }
+
   function stepCardHTML(part) {
     const meta = TOOL_META[part.tool] || { label: part.tool || 'Инструмент', icon: 'code', lang: '' };
     const code = part.code || '';
@@ -414,9 +485,12 @@
     if (part.result) out.push(`<div class="step__label">Результат</div><pre class="step__out">${esc(part.result)}</pre>`);
     if (part.error) out.push(`<div class="step__err">${ic('alert', 15)} ${esc(part.error)}</div>`);
     if (part.note) out.push(`<div class="step__note">${esc(part.note)}</div>`);
+    if (part.preview) out.push(`<div class="step__label">Начало страницы</div><pre class="step__out step__out--preview">${esc(part.preview)}</pre>`);
     const argLine = part.tool === 'read_file' ? `Файл: ${esc(part.args && part.args.name || '')}`
       : part.tool === 'write_file' ? `Файл: ${esc(part.args && part.args.name || '')} · ${Files.human(new TextEncoder().encode(String(part.args && part.args.content || '')).length)}`
       : part.tool === 'list_files' ? 'Рабочая папка /mnt/data'
+      : part.tool === 'web_search' ? `Запрос: ${esc(part.args && part.args.query || '')}${part.args && part.args.topic && part.args.topic !== 'general' ? ' · ' + esc(part.args.topic) : ''}`
+      : part.tool === 'open_url' ? `Страница: ${esc(part.args && part.args.url || '')}`
       : '';
     return `<div class="step ${open ? 'is-open' : ''} step--${esc(part.status || 'queued')}" data-step="${esc(part.id)}">
       <button class="step__head" type="button" data-action="toggle-step">
@@ -425,7 +499,7 @@
         ${part.status === 'running' ? '<span class="step__spinner"></span>' : ''}
         <span class="step__status">${stepStatus(part)}</span>
         <span class="step__meta">${part.ms ? (part.ms / 1000).toFixed(part.ms < 1000 ? 2 : 1) + ' с' : ''}</span>
-        <span class="step__meta">${part.engine === 'remote' ? 'blitz' : part.engine === 'local' ? 'браузер' : ''}</span>
+        <span class="step__meta">${part.engine === 'remote' ? 'blitz' : part.engine === 'local' ? 'браузер' : part.engine === 'web' ? 'интернет' : ''}</span>
         <span class="step__chev">${ic('expand-more', 16)}</span>
       </button>
       <div class="step__body">
@@ -435,6 +509,7 @@
           <pre><code>${esc(code)}</code></pre>
         </div>` : ''}
         ${out.join('')}
+        ${stepSourcesHTML(part)}
         ${stepFilesHTML(part)}
       </div>
     </div>`;
@@ -485,12 +560,18 @@
       if (msg.streaming && !msg.content && !msg.parts.some((p) => p.type === 'text' && p.text)) {
         const last = msg.parts[msg.parts.length - 1];
         if (last && last.type === 'tool' && last.status === 'running') {
-          body.push(`<div class="thinking"><span class="thinking__dots"><i></i><i></i><i></i></span>${esc(last.tool === 'run_python' ? 'Выполняю код…' : 'Работаю с файлами…')}</div>`);
+          const label = last.tool === 'run_python' ? 'Выполняю код…'
+            : last.tool === 'web_search' ? 'Ищу в интернете…'
+            : last.tool === 'open_url' ? 'Открываю страницу…'
+            : 'Работаю с файлами…';
+          body.push(`<div class="thinking"><span class="thinking__dots"><i></i><i></i><i></i></span>${esc(label)}</div>`);
         }
       }
     } else if (msg.content) {
       body.push(`<div class="md">${mdHTML(msg.content)}${msg.streaming ? '<span class="caret"></span>' : ''}</div>`);
     }
+    const sources = collectSources(msg.parts);
+    if (sources.length) body.push(sourcesHTML(sources));
     if (msg.streaming && !msg.parts && !msg.content) {
       body.push(`<div class="thinking"><span class="thinking__dots"><i></i><i></i><i></i></span>${msg.reasoning ? 'Думает…' : 'Готовит ответ…'}</div>`);
     }
@@ -854,7 +935,7 @@
           node.__src = part.text;
         }
       } else if (part.type === 'tool') {
-        const sig = JSON.stringify([part.status, part.stdout, part.stderr, part.result, part.error, part.files, part.ms, part.note, part.open, part.meta]);
+        const sig = JSON.stringify([part.status, part.stdout, part.stderr, part.result, part.error, part.files, part.ms, part.note, part.open, part.meta, part.sources, part.preview]);
         const node = body.querySelector(`[data-step="${cssEsc(part.id)}"]`);
         if (!node) {
           const tmp = document.createElement('div');
@@ -871,6 +952,28 @@
         }
       }
     });
+
+    const liveSources = collectSources(msg.parts);
+    let sourcesNode = body.querySelector('.sources');
+    if (liveSources.length) {
+      const html = sourcesHTML(liveSources);
+      if (!sourcesNode) body.insertAdjacentHTML('beforeend', html);
+      else if (sourcesNode.__count !== liveSources.length || sourcesNode.__sig !== liveSources.map((s) => s.url).join('|')) {
+        const tmp = document.createElement('div');
+        tmp.innerHTML = html;
+        sourcesNode.replaceWith(tmp.firstElementChild);
+      }
+      sourcesNode = body.querySelector('.sources');
+      if (sourcesNode) {
+        sourcesNode.__count = liveSources.length;
+        sourcesNode.__sig = liveSources.map((s) => s.url).join('|');
+        const thinking = body.querySelector('.thinking');
+        if (thinking) body.insertBefore(sourcesNode, thinking);
+        else body.appendChild(sourcesNode);
+      }
+    } else if (sourcesNode) {
+      sourcesNode.remove();
+    }
 
     if (msg.streaming && !(msg.parts || []).some((p) => p.type === 'text' && p.text) && !body.querySelector('.thinking')) {
       const running = (msg.parts || []).some((p) => p.type === 'tool' && p.status === 'running');
@@ -909,19 +1012,25 @@
     Renderer.composerMeta();
     scrollToBottom(false);
     const history = chat.messages.slice(0, -1);
-    const useAgent = !!settings().interpreter && !(modelInfo && modelInfo.tools === false);
+    const wantsTools = !!settings().interpreter || !!settings().search;
+    const useAgent = wantsTools && !(modelInfo && modelInfo.tools === false);
 
     try {
       if (useAgent) {
-        const engine = await Sandbox.pick();
-        const tools = Sandbox.tools(engine);
+        const engine = settings().interpreter ? await Sandbox.pick() : 'web';
+        const tools = []
+          .concat(settings().interpreter ? Sandbox.tools(engine) : [])
+          .concat(settings().search && global.Search ? Search.tools() : []);
         const res = await Agent.run({
           chat,
           model: modelId,
           modelInfo: modelInfo || {},
           history,
           tools,
-          systemPrompt: Agent.systemPrompt(settings().systemPrompt),
+          systemPrompt: Agent.systemPrompt(settings().systemPrompt, {
+            search: !!settings().search,
+            interpreter: !!settings().interpreter,
+          }),
           maxSteps: settings().agentSteps || 6,
           signal: state.controller.signal,
           confirmExtended,
@@ -1596,6 +1705,13 @@
           break;
         }
         case 'open-files': openFiles(); break;
+        case 'toggle-search': {
+          const next = !settings().search;
+          Store.set({ search: next });
+          applySettings({ search: next });
+          UI.snackbar(next ? 'Веб-поиск включён' : 'Веб-поиск выключен');
+          break;
+        }
         case 'toggle-step': {
           const step = actionEl.closest('[data-step]');
           if (!step) break;

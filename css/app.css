@@ -740,6 +740,22 @@ html[data-theme="dark"] .composer { background: var(--surface-container); }
 .model-pill:hover { background: var(--surface-container-high); color: var(--on-surface); }
 .model-pill span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .model-pill__dot { width: 6px; height: 6px; border-radius: 999px; background: var(--primary); flex: 0 0 auto; }
+.search-pill {
+  display: inline-flex; align-items: center; gap: 5px;
+  height: 26px; padding: 0 9px; border-radius: 999px;
+  background: var(--surface-container);
+  color: var(--on-surface-variant); font-size: 11.5px; font-weight: 600;
+  border: 1px solid transparent;
+  transition: background-color var(--dur-fast), color var(--dur-fast), border-color var(--dur-fast);
+  flex: 0 0 auto;
+}
+.search-pill:hover { background: var(--surface-container-high); color: var(--on-surface); }
+.search-pill.is-on {
+  background: color-mix(in srgb, var(--primary) 13%, transparent);
+  color: var(--primary);
+  border-color: color-mix(in srgb, var(--primary) 24%, transparent);
+}
+.search-pill .icon { width: 14px; height: 14px; }
 .composer__hint { font-size: 11px; color: var(--on-surface-variant); opacity: .8; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .composer__count { font-size: 11px; color: var(--on-surface-variant); font-variant-numeric: tabular-nums; }
 .composer__legal { max-width: 852px; margin: 7px auto 0; text-align: center; font-size: 10.5px; color: var(--on-surface-variant); opacity: .72; }
@@ -1365,6 +1381,49 @@ body.is-native .md, body.is-native #input, body.is-native .title-input, body.is-
 .step__err { background: color-mix(in srgb, var(--error) 10%, transparent); color: var(--error); }
 .step__note { background: color-mix(in srgb, var(--tertiary) 10%, transparent); color: var(--on-surface-variant); }
 .step__files { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; }
+.step__sources { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; }
+.step__source {
+  display: flex; align-items: baseline; gap: 8px;
+  padding: 7px 9px; border-radius: var(--r-md);
+  background: var(--surface-container);
+  color: var(--on-surface); font-size: 12.5px; text-decoration: none;
+}
+.step__source:hover { background: color-mix(in srgb, var(--primary) 8%, var(--surface-container)); }
+.step__source-title { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.step__source-host { margin-left: auto; flex: 0 0 auto; color: var(--on-surface-variant); font-size: 11px; }
+
+.sources {
+  margin: 14px 0 2px;
+  border: 1px solid color-mix(in srgb, var(--outline-variant) 62%, transparent);
+  border-radius: var(--r-lg);
+  background: var(--surface-container-low);
+  overflow: hidden;
+}
+.sources__head {
+  display: flex; align-items: center; gap: 8px;
+  padding: 9px 12px; font-size: 12px; font-weight: 650;
+  color: var(--on-surface-variant);
+  border-bottom: 1px solid color-mix(in srgb, var(--outline-variant) 50%, transparent);
+}
+.sources__icon { display: inline-flex; color: var(--primary); }
+.sources__count {
+  margin-left: auto; min-width: 20px; height: 20px; padding: 0 6px;
+  border-radius: 999px; display: inline-grid; place-items: center;
+  background: var(--surface-container-highest); font-size: 11px;
+}
+.sources__list { display: flex; flex-direction: column; }
+.source { display: flex; align-items: flex-start; gap: 10px; padding: 9px 12px; text-decoration: none; color: var(--on-surface); }
+.source + .source { border-top: 1px solid color-mix(in srgb, var(--outline-variant) 42%, transparent); }
+.source:hover { background: color-mix(in srgb, var(--primary) 6%, transparent); }
+.source__num {
+  width: 20px; height: 20px; margin-top: 1px; flex: 0 0 auto;
+  border-radius: 999px; display: grid; place-items: center;
+  background: var(--surface-container-highest); color: var(--on-surface-variant); font-size: 11px;
+}
+.source__main { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.source__title { font-size: 13px; font-weight: 600; line-height: 1.35; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.source__host { font-size: 11.5px; color: var(--on-surface-variant); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.source__open { display: inline-flex; margin-top: 2px; color: var(--on-surface-variant); }
 .step__spinner {
   width: 12px; height: 12px; border-radius: 50%;
   border: 2px solid color-mix(in srgb, var(--primary) 25%, transparent);

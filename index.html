@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://api.groq.com https://openrouter.ai https://generativelanguage.googleapis.com https://api.cerebras.ai https://api.mistral.ai https://sandbox.interpretator.prod.page https://cdn.jsdelivr.net https://pypi.org https://files.pythonhosted.org; img-src 'self' data: blob: https:; media-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self' 'wasm-unsafe-eval'; frame-src 'self'; worker-src 'self' blob:; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://api.groq.com https://openrouter.ai https://generativelanguage.googleapis.com https://api.cerebras.ai https://api.mistral.ai https://sandbox.interpretator.prod.page https://cdn.jsdelivr.net https://pypi.org https://files.pythonhosted.org https://r.jina.ai https://api.tavily.com https://google.serper.dev https://ru.wikipedia.org https://en.wikipedia.org https://api.github.com https://api.stackexchange.com https://api.crossref.org https://api.openalex.org https://openlibrary.org https://itunes.apple.com; img-src 'self' data: blob: https:; media-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self' 'wasm-unsafe-eval'; frame-src 'self'; worker-src 'self' blob:; form-action 'none'; base-uri 'none'">
 <title>AI Chat — нейросеть и интерпретатор кода</title>
 <meta name="description" content="Чат с бесплатными нейросетями: считает, строит графики и делает файлы xlsx, csv, pdf, docx, png. Ключ хранится только в браузере.">
 <meta name="theme-color" content="#131218">
@@ -112,6 +112,10 @@
             <span class="model-pill__dot"></span>
             <span id="modelPillName">—</span>
           </button>
+          <button class="search-pill" id="searchPill" data-action="toggle-search" title="Искать в интернете" aria-pressed="true">
+            <span data-icon="globe"></span>
+            <span>Веб</span>
+          </button>
           <span class="composer__hint" id="composerHint">Enter — отправить · Shift+Enter — строка</span>
           <span class="composer__count" id="counter"></span>
         </div>
@@ -144,6 +148,7 @@
 <script src="js/store.js"></script>
 <script src="js/providers.js"></script>
 <script src="js/api.js"></script>
+<script src="js/search.js"></script>
 <script src="js/files.js"></script>
 <script src="js/sandbox.js"></script>
 <script src="js/agent.js"></script>
