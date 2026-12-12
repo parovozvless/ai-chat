@@ -90,7 +90,7 @@
     {
       id: 'local',
       name: 'Локально (llama.cpp)',
-      baseUrl: 'http://127.0.0.1:11435/v1',
+      baseUrl: 'http://127.0.0.1:11434/v1',
       keyPrefix: '',
       keyUrl: '',
       keyHint: 'Локальный сервер не требует ключа. Запустите llama-server и укажите адрес.',

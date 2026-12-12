@@ -93,12 +93,12 @@
       const p = global.Providers ? Providers.get(providerId) : null;
       if (!p) return;
       if (p.id === 'local') {
-        input.placeholder = 'http://127.0.0.1:11435/v1';
+        input.placeholder = 'http://127.0.0.1:11434/v1';
         node.querySelector('#onbKeyLabel').textContent = 'Адрес локального сервера';
         stepsHost.innerHTML = `<ol class="onboarding__steps">
           <li><span>Запустите локальную нейросеть кнопкой на панели чата (или скриптом <code>~/llm-host/run-gemma4-e2b.sh</code>).</span></li>
           <li><span>Сервер работает на этом компьютере (iGPU/Vulkan). Ключ не нужен.</span></li>
-          <li><span>Адрес по умолчанию: <code>http://127.0.0.1:11435/v1</code> (через локальную очередь).</span></li>
+          <li><span>Адрес по умолчанию: <code>http://127.0.0.1:11434/v1</code> (через локальную очередь).</span></li>
         </ol>`;
       } else {
         input.placeholder = (p.keyPrefix || '') + '…';
@@ -167,7 +167,7 @@
         Store.state.settings.provider = providerId;
         if (!Store.state.settings.keys) Store.state.settings.keys = {};
         if (p && p.id === 'local') {
-          Store.state.settings.localBaseUrl = key || 'http://127.0.0.1:11435/v1';
+          Store.state.settings.localBaseUrl = key || 'http://127.0.0.1:11434/v1';
         } else {
           Store.state.settings.keys[providerId] = key;
         }

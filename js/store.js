@@ -29,7 +29,7 @@
     fontScale: 1,
     sidebarCollapsed: false,
     baseUrl: '',
-    localBaseUrl: 'http://127.0.0.1:11435/v1',
+    localBaseUrl: 'http://127.0.0.1:11434/v1',
 
     /* Web search */
     search: true,
