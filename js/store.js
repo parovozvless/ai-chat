@@ -19,7 +19,7 @@
     designVersion: 2,
     temperature: 0.7,
     topP: 1,
-    maxTokens: 4096,
+    maxTokens: 16384,
     systemPrompt: '',
     streaming: true,
     enterToSend: true,
@@ -29,6 +29,7 @@
     fontScale: 1,
     sidebarCollapsed: false,
     baseUrl: '',
+    localBaseUrl: 'http://127.0.0.1:11435/v1',
 
     /* Web search */
     search: true,
@@ -38,7 +39,7 @@
 
     /* Code interpreter */
     interpreter: true,
-    agentSteps: 6,
+    agentSteps: 40,
     sandbox: 'auto',            // auto (browser first) | local | remote
     remoteUrl: 'https://sandbox.interpretator.prod.page',
     unlockCode: '',

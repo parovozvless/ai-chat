@@ -92,13 +92,23 @@
       </button>`).join('');
       const p = global.Providers ? Providers.get(providerId) : null;
       if (!p) return;
-      input.placeholder = (p.keyPrefix || '') + '…';
-      node.querySelector('#onbKeyLabel').textContent = 'Ключ ' + p.name;
-      stepsHost.innerHTML = `<ol class="onboarding__steps">
-        <li><span>Откройте <a href="${esc(p.keyUrl)}" target="_blank" rel="noopener noreferrer">${esc(p.keyUrl.replace(/^https?:\/\//, ''))}</a></span></li>
-        <li><span>${esc(p.keyHint || 'Создайте ключ в консоли сервиса.')}</span></li>
-        <li><span>Скопируйте ключ и вставьте его ниже${p.keyPrefix ? ` — он начинается с <code>${esc(p.keyPrefix)}</code>` : ''}.</span></li>
-      </ol>`;
+      if (p.id === 'local') {
+        input.placeholder = 'http://127.0.0.1:11435/v1';
+        node.querySelector('#onbKeyLabel').textContent = 'Адрес локального сервера';
+        stepsHost.innerHTML = `<ol class="onboarding__steps">
+          <li><span>Запустите локальную нейросеть кнопкой на панели чата (или скриптом <code>~/llm-host/run-gemma4-e2b.sh</code>).</span></li>
+          <li><span>Сервер работает на этом компьютере (iGPU/Vulkan). Ключ не нужен.</span></li>
+          <li><span>Адрес по умолчанию: <code>http://127.0.0.1:11435/v1</code> (через локальную очередь).</span></li>
+        </ol>`;
+      } else {
+        input.placeholder = (p.keyPrefix || '') + '…';
+        node.querySelector('#onbKeyLabel').textContent = 'Ключ ' + p.name;
+        stepsHost.innerHTML = `<ol class="onboarding__steps">
+          <li><span>Откройте <a href="${esc(p.keyUrl)}" target="_blank" rel="noopener noreferrer">${esc(p.keyUrl.replace(/^https?:\/\//, ''))}</a></span></li>
+          <li><span>${esc(p.keyHint || 'Создайте ключ в консоли сервиса.')}</span></li>
+          <li><span>Скопируйте ключ и вставьте его ниже${p.keyPrefix ? ` — он начинается с <code>${esc(p.keyPrefix)}</code>` : ''}.</span></li>
+        </ol>`;
+      }
     }
 
     renderProvider();
@@ -144,17 +154,23 @@
       if (busy) return;
       const key = input.value.trim();
       const p = Providers.get(providerId);
-      if (!key) { setError('Вставьте ключ от ' + p.name); return; }
-      if (key.length < 16) { setError('Ключ выглядит слишком коротким. Скопируйте его целиком.'); return; }
+      if (p && p.id !== 'local') {
+        if (!key) { setError('Вставьте ключ от ' + p.name); return; }
+        if (key.length < 16) { setError('Ключ выглядит слишком коротким. Скопируйте его целиком.'); return; }
+      }
       setError('');
       setBusy(true);
-      status.textContent = 'Проверяем ключ…';
+      status.textContent = p && p.id === 'local' ? 'Проверяем локальный сервер…' : 'Проверяем ключ…';
       status.classList.remove('is-ok');
       try {
         const useRemember = remember.getAttribute('aria-checked') === 'true';
         Store.state.settings.provider = providerId;
         if (!Store.state.settings.keys) Store.state.settings.keys = {};
-        Store.state.settings.keys[providerId] = key;
+        if (p && p.id === 'local') {
+          Store.state.settings.localBaseUrl = key || 'http://127.0.0.1:11435/v1';
+        } else {
+          Store.state.settings.keys[providerId] = key;
+        }
         Store.state.settings.persistKey = useRemember;
         Store.save(true);
 

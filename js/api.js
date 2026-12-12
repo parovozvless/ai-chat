@@ -71,6 +71,7 @@
 
     base() {
       const p = this.provider();
+      if (global.Providers) return Providers.baseUrl(p ? p.id : undefined);
       if (p) return p.baseUrl.replace(/\/+$/, '');
       return 'https://api.groq.com/openai/v1';
     },

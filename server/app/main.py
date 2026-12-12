@@ -56,33 +56,34 @@ FILE_TTL_ANON = 24 * 3600
 FILE_TTL_UNLOCKED = 7 * 24 * 3600
 
 LIMITS = {
+    # Очень большие лимиты (локальный/собственный хостинг). 
     "anon": {
-        "exec_per_day": 10,
-        "timeout": 60,
-        "memory_mb": 400,
-        "output_kb": 256,
-        "file_mb": 50,
-        "files": 60,
-        "input_file_mb": 50,
-        "input_total_mb": 100,
-        "steps": 4,
+        "exec_per_day": 100000,
+        "timeout": 300,
+        "memory_mb": 2048,
+        "output_kb": 2048,
+        "file_mb": 500,
+        "files": 500,
+        "input_file_mb": 500,
+        "input_total_mb": 2048,
+        "steps": 100,
     },
     "unlocked": {
-        "exec_per_day": 1000,
-        "timeout": 60,
-        "memory_mb": 400,
-        "output_kb": 256,
-        "file_mb": 50,
-        "files": 60,
-        "input_file_mb": 50,
-        "input_total_mb": 100,
-        "steps": 12,
+        "exec_per_day": 100000,
+        "timeout": 600,
+        "memory_mb": 4096,
+        "output_kb": 4096,
+        "file_mb": 1024,
+        "files": 1000,
+        "input_file_mb": 1024,
+        "input_total_mb": 4096,
+        "steps": 200,
     },
 }
 
-GLOBAL_EXEC_PER_DAY = int(os.environ.get("GLOBAL_EXEC_PER_DAY", "2000"))
-MAX_INPUT_FILES = 60
-TOTAL_MEMORY_MB = int(os.environ.get("TOTAL_MEMORY_MB", "448"))
+GLOBAL_EXEC_PER_DAY = int(os.environ.get("GLOBAL_EXEC_PER_DAY", "100000"))
+MAX_INPUT_FILES = 200
+TOTAL_MEMORY_MB = int(os.environ.get("TOTAL_MEMORY_MB", "8192"))
 
 app = FastAPI(title="AI Chat Sandbox", version="1.0.0", docs_url=None, redoc_url=None)
 app.add_middleware(

@@ -544,17 +544,17 @@
             </div>
           </div>
           <div class="set-row set-row--stack">
-            <div class="set-row__text"><span class="set-row__title">Ключ ${esc(prov ? prov.name : '')}</span><span class="set-row__desc">Запросы идут из браузера напрямую в сервис, ключ нигде не сохраняется на сервере</span></div>
+            <div class="set-row__text"><span class="set-row__title">${prov && prov.id==='local' ? 'URL локального сервера' : 'Ключ ' + esc(prov ? prov.name : '')}</span><span class="set-row__desc">${prov && prov.id==='local' ? 'OpenAI-совместимый адрес llama-server. Запросы идут только на этот компьютер.' : 'Запросы идут из браузера напрямую в сервис, ключ нигде не сохраняется на сервере'}</span></div>
             <div class="keyfield">
-              <input class="input" id="apiKey" type="password" value="${esc(key)}" autocomplete="off" spellcheck="false" placeholder="${esc(prov && prov.keyPrefix ? prov.keyPrefix + '…' : 'ключ…')}">
+              <input class="input" id="apiKey" type="${prov && prov.id==='local' ? 'text' : 'password'}" value="${esc(prov && prov.id==='local' ? (s.localBaseUrl || 'http://127.0.0.1:11435/v1') : key)}" autocomplete="off" spellcheck="false" placeholder="${esc(prov && prov.id==='local' ? 'http://127.0.0.1:11435/v1' : (prov && prov.keyPrefix ? prov.keyPrefix + '…' : 'ключ…'))}">
               <button class="icon-btn" data-act="toggle-key" title="Показать">${ic('globe', 18)}</button>
             </div>
           </div>
           <div class="set-row">
-            <div class="set-row__text"><span class="set-row__title">Проверить подключение</span><span class="set-row__desc" id="apiStatus">${esc(o.apiStatus || (key ? 'Ключ сохранён' : 'Ключ не задан'))}</span></div>
+            <div class="set-row__text"><span class="set-row__title">Проверить подключение</span><span class="set-row__desc" id="apiStatus">${esc(o.apiStatus || ((prov && prov.id==='local') ? 'Локальный режим (ключ не нужен)' : (key ? 'Ключ сохранён' : 'Ключ не задан')))}</span></div>
             <button class="btn btn--tonal" data-act="test-key">Проверить</button>
           </div>
-          ${key ? `<div class="set-row"><div class="set-row__text"><span class="set-row__title">Забыть ключ</span><span class="set-row__desc">Удалить ключ ${esc(prov ? prov.name : '')} с этого устройства</span></div><button class="btn btn--text btn--danger" data-act="forget-key">Удалить</button></div>` : ''}
+          ${(key && !(prov && prov.id==='local')) ? `<div class="set-row"><div class="set-row__text"><span class="set-row__title">Забыть ключ</span><span class="set-row__desc">Удалить ключ ${esc(prov ? prov.name : '')} с этого устройства</span></div><button class="btn btn--text btn--danger" data-act="forget-key">Удалить</button></div>` : ''}
           `;
         })())}
         ${section('Поиск в интернете', 'globe', `
@@ -708,8 +708,12 @@
       const keyInp = node.querySelector('#apiKey');
       keyInp.addEventListener('input', () => {
         const pid = s.provider || 'groq';
-        if (!s.keys) s.keys = {};
-        s.keys[pid] = keyInp.value.trim();
+        if (pid === 'local') {
+          s.localBaseUrl = keyInp.value.trim();
+        } else {
+          if (!s.keys) s.keys = {};
+          s.keys[pid] = keyInp.value.trim();
+        }
         s.persistKey = true;
         Store.save();
       });

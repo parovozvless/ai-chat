@@ -87,6 +87,19 @@
         { id: 'mistral-large-latest', name: 'Mistral Large', context: 131072, vision: true, tools: true, reasoning: false },
       ],
     },
+    {
+      id: 'local',
+      name: 'Локально (llama.cpp)',
+      baseUrl: 'http://127.0.0.1:11435/v1',
+      keyPrefix: '',
+      keyUrl: '',
+      keyHint: 'Локальный сервер не требует ключа. Запустите llama-server и укажите адрес.',
+      blurb: 'Своя модель на этом компьютере (iGPU/Vulkan). Без лимитов провайдера и без отправки данных наружу.',
+      caps: { streamUsage: false, local: true },
+      fallback: [
+        { id: 'gemma-4-e2b-it-q8_0', name: 'Gemma 4 E2B IT (Q8_0, local, iGPU)', context: 8192, vision: true, tools: true, reasoning: false, free: true },
+      ],
+    },
   ];
 
   const byId = {};
@@ -193,6 +206,15 @@
       base.tools = caps.function_calling !== false;
       base.reasoning = false;
       base.free = true;
+    } else if (provider.id === 'local') {
+      base.context = raw.context_length || raw.max_context_length || raw.n_ctx || 8192;
+      base.maxOut = raw.max_completion_tokens || 0;
+      const meta = raw.meta || {};
+      base.vision = !!(raw.vision || raw.multimodal || /mmproj|vision/i.test(JSON.stringify(meta)));
+      base.tools = true;
+      base.reasoning = /thinking|reason/i.test(String(id));
+      base.free = true;
+      base.vendor = 'Локальная';
     }
 
     base.name = provider.id === 'openrouter'
@@ -231,6 +253,14 @@
       return String(k).trim();
     },
 
+    baseUrl(id) {
+      const p = this.get(id || (store() && store().provider));
+      const s = store();
+      const custom = s && s.localBaseUrl ? String(s.localBaseUrl).trim() : '';
+      if (p.id === 'local' && custom) return custom.replace(/\/+$/, '');
+      return p.baseUrl.replace(/\/+$/, '');
+    },
+
     setKey(id, value) {
       const s = store();
       if (!s) return;
@@ -240,7 +270,9 @@
     },
 
     hasKey(id) {
-      return !!this.key(id || (store() && store().provider));
+      const pid = id || (store() && store().provider);
+      if (pid === 'local') return true;
+      return !!this.key(pid);
     },
 
     headers(provider) {
@@ -272,7 +304,7 @@
       const cached = readCache(p.id);
       if (!force && cached && now - cached.at < CACHE_TTL && cached.models && cached.models.length) return cached.models;
 
-      if (!this.key(p.id)) return this.fallbackModels(p.id);
+      if (p.id !== 'local' && !this.key(p.id)) return this.fallbackModels(p.id);
 
       let res;
       try {

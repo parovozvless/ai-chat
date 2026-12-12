@@ -297,6 +297,7 @@
         pill.setAttribute('aria-pressed', on ? 'true' : 'false');
         pill.title = on ? 'Веб-поиск включён' : 'Веб-поиск выключен';
       }
+      renderLocalLlmPill();
       const hint = $('#composerHint');
       if (!hint) return;
       if (state.streaming) hint.textContent = 'Генерация… Esc — остановить';
@@ -614,6 +615,111 @@
     if (!sc || !btn) return;
     const show = sc.scrollHeight - sc.scrollTop - sc.clientHeight > 240;
     btn.classList.toggle('is-visible', show);
+  }
+
+  /* ============================================================
+     Local LLM control (host-only, via local control proxy)
+     ============================================================ */
+  const LOCAL_LLM = {
+    controlUrl: 'http://127.0.0.1:11435',
+    state: { running: false, healthy: false, busy: false, starting: false, queued: 0, active: 0, model: 'Gemma 4 E2B Q8' },
+    poll: null,
+  };
+
+  async function localLlmFetch(path, opts) {
+    const o = opts || {};
+    const res = await fetch(LOCAL_LLM.controlUrl + path, {
+      method: o.method || 'GET',
+      headers: { 'Content-Type': 'application/json' },
+      body: o.body ? JSON.stringify(o.body) : undefined,
+    });
+    const text = await res.text();
+    let data = null;
+    try { data = JSON.parse(text); } catch (e) { data = { raw: text }; }
+    if (!res.ok) {
+      const msg = (data && data.error && (data.error.message || data.error)) || ('HTTP ' + res.status);
+      throw new Error(msg);
+    }
+    return data;
+  }
+
+  function renderLocalLlmPill() {
+    const pill = document.getElementById('localLlmPill');
+    const text = document.getElementById('localLlmPillText');
+    if (!pill) return;
+    const st = LOCAL_LLM.state;
+    pill.classList.toggle('is-on', !!st.healthy);
+    pill.classList.toggle('is-off', !st.healthy);
+    pill.classList.toggle('is-busy', !!st.busy);
+    pill.classList.toggle('is-starting', !!st.starting && !st.healthy);
+    pill.setAttribute('aria-pressed', st.healthy ? 'true' : 'false');
+    const label = st.busy
+      ? (st.starting ? 'Локальная LLM: запуск…' : 'Локальная LLM: остановка…')
+      : (st.healthy ? 'Локальная LLM: вкл' : 'Локальная LLM: выкл');
+    if (text) text.textContent = label;
+    pill.title = st.healthy
+      ? `Gemma 4 E2B Q8 работает локально (iGPU). Очередь: ${st.queued || 0}, активно: ${st.active || 0}. Нажмите чтобы выключить.`
+      : 'Локальная Gemma 4 E2B Q8 выключена. Нажмите чтобы запустить на этом ПК (iGPU).';
+  }
+
+  async function refreshLocalLlmStatus() {
+    try {
+      const data = await localLlmFetch('/control/status');
+      LOCAL_LLM.state.running = !!data.running;
+      LOCAL_LLM.state.healthy = !!data.healthy;
+      LOCAL_LLM.state.queued = (data.queue && data.queue.queued) || 0;
+      LOCAL_LLM.state.active = (data.queue && data.queue.active) || 0;
+      LOCAL_LLM.state.model = data.model || LOCAL_LLM.state.model;
+      if (LOCAL_LLM.state.healthy) LOCAL_LLM.state.starting = false;
+    } catch (e) {
+      LOCAL_LLM.state.running = false;
+      LOCAL_LLM.state.healthy = false;
+      LOCAL_LLM.state.starting = false;
+    }
+    renderLocalLlmPill();
+  }
+
+  async function toggleLocalLlm() {
+    if (LOCAL_LLM.state.busy) return;
+    const wantStart = !LOCAL_LLM.state.healthy;
+    LOCAL_LLM.state.busy = true;
+    LOCAL_LLM.state.starting = wantStart;
+    renderLocalLlmPill();
+    try {
+      if (wantStart) {
+        UI.snackbar('Запускаю локальную Gemma 4 E2B (iGPU)…');
+        Store.set({ provider: 'local' });
+        if (!Store.state.settings.modelByProvider) Store.state.settings.modelByProvider = {};
+        if (global.Providers) Providers.activate('local').catch(() => {});
+        Renderer.composerMeta();
+        const data = await localLlmFetch('/control/start', { method: 'POST', body: {} });
+        if (data && data.ok === false) throw new Error(data.status || 'Не удалось запустить');
+        // pick actual model id from server
+        try {
+          const models = await Providers.listModels('local', true);
+          const pick = (models && models[0] && models[0].id) || 'gemma-4-e2b-it-q8_0';
+          Store.state.settings.model = pick;
+          Store.state.settings.modelByProvider.local = pick;
+          Store.save();
+          Renderer.composerMeta();
+        } catch (e) { /* ignore */ }
+        UI.snackbar('Локальная модель запущена (Gemma 4 E2B Q8, iGPU)');
+      } else {
+        await localLlmFetch('/control/stop', { method: 'POST', body: {} });
+        UI.snackbar('Локальная модель выключена');
+      }
+    } catch (e) {
+      const msg = (e && e.message) ? e.message : 'ошибка';
+      if (/Failed to fetch|NetworkError|Load failed/i.test(msg)) {
+        UI.snackbar('Не найден локальный control-сервис (127.0.0.1:11435). Запустите: python3 ~/llm-host/llm-control.py');
+      } else {
+        UI.snackbar('Локальная LLM: ' + msg);
+      }
+    } finally {
+      LOCAL_LLM.state.busy = false;
+      LOCAL_LLM.state.starting = false;
+      await refreshLocalLlmStatus();
+    }
   }
 
   /* ============================================================
@@ -1671,6 +1777,8 @@
      Event wiring
      ============================================================ */
   function bind() {
+    refreshLocalLlmStatus();
+    setInterval(refreshLocalLlmStatus, 5000);
     document.addEventListener('click', (e) => {
       const actionEl = e.target.closest('[data-action]');
       const chatItem = e.target.closest('[data-chat-id]');
@@ -1710,6 +1818,10 @@
           Store.set({ search: next });
           applySettings({ search: next });
           UI.snackbar(next ? 'Веб-поиск включён' : 'Веб-поиск выключен');
+          break;
+        }
+        case 'toggle-local-llm': {
+          toggleLocalLlm();
           break;
         }
         case 'toggle-step': {
