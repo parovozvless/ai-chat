@@ -320,7 +320,7 @@
 
       let res;
       try {
-        res = await fetch(p.baseUrl.replace(/\/+$/, '') + '/models', { headers: this.headers(p) });
+        res = await fetch(this.baseUrl(p.id) + '/models', { headers: this.headers(p) });
       } catch (e) {
         if (cached && cached.models && cached.models.length) return cached.models;
         const err = new Error('Нет связи с ' + p.name + '. Проверьте интернет.');

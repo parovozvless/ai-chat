@@ -160,7 +160,7 @@
       }
       setError('');
       setBusy(true);
-      status.textContent = p && p.id === 'local' ? 'Проверяем локальный сервер…' : 'Проверяем ключ…';
+      status.textContent = p && p.id === 'local' ? 'Проверяем встроенную нейросеть…' : 'Проверяем ключ…';
       status.classList.remove('is-ok');
       try {
         const useRemember = remember.getAttribute('aria-checked') === 'true';

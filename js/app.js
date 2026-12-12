@@ -733,9 +733,14 @@
   async function send() {
     if (state.streaming) return;
     if (global.Providers && !Providers.hasKey()) {
-      if (global.Onboarding) global.Onboarding.show();
-      else UI.snackbar('Сначала добавьте бесплатный API-ключ');
-      return;
+      // local provider doesn't need key; other providers do
+      if (Providers.current() && Providers.current().id === 'local') {
+        // ok
+      } else {
+        if (global.Onboarding) global.Onboarding.show();
+        else UI.snackbar('Сначала добавьте бесплатный API-ключ');
+        return;
+      }
     }
     const ta = $('#input');
     const text = ta.value.trim();

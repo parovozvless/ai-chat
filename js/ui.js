@@ -544,7 +544,7 @@
             </div>
           </div>
           <div class="set-row set-row--stack">
-            <div class="set-row__text"><span class="set-row__title">${prov && prov.id==='local' ? 'URL локального сервера' : 'Ключ ' + esc(prov ? prov.name : '')}</span><span class="set-row__desc">${prov && prov.id==='local' ? 'OpenAI-совместимый адрес встроенной нейросети. Ключ не нужен.' : 'Запросы идут из браузера напрямую в сервис, ключ нигде не сохраняется на сервере'}</span></div>
+            <div class="set-row__text"><span class="set-row__title">${prov && prov.id==='local' ? 'Адрес встроенной нейросети' : 'Ключ ' + esc(prov ? prov.name : '')}</span><span class="set-row__desc">${prov && prov.id==='local' ? 'OpenAI-совместимый адрес встроенной нейросети. Ключ не нужен.' : 'Запросы идут из браузера напрямую в сервис, ключ нигде не сохраняется на сервере'}</span></div>
             <div class="keyfield">
               <input class="input" id="apiKey" type="${prov && prov.id==='local' ? 'text' : 'password'}" value="${esc(prov && prov.id==='local' ? (s.localBaseUrl || 'https://mgeparovoz.duckdns.org:8443/v1') : key)}" autocomplete="off" spellcheck="false" placeholder="${esc(prov && prov.id==='local' ? 'http://127.0.0.1:11434/v1' : (prov && prov.keyPrefix ? prov.keyPrefix + '…' : 'ключ…'))}">
               <button class="icon-btn" data-act="toggle-key" title="Показать">${ic('globe', 18)}</button>
