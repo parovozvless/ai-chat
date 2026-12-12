@@ -257,11 +257,17 @@
       const p = this.get(id || (store() && store().provider));
       const s = store();
       const custom = s && s.localBaseUrl ? String(s.localBaseUrl).trim() : '';
-      if (p.id === 'local' && custom) return custom.replace(/\/+$/, '');
-      // built-in remote endpoint (default) with localhost fallback when browsing from the host
       if (p.id === 'local') {
         const host = (global.location && location.hostname) || '';
-        if (host === 'localhost' || host === '127.0.0.1') return 'http://127.0.0.1:11434/v1';
+        // When opened on the host itself, prefer localhost server.
+        if (host === 'localhost' || host === '127.0.0.1') {
+          if (custom && !custom.includes('trycloudflare.com')) return custom.replace(/\/+$/, '');
+          return 'http://127.0.0.1:11434/v1';
+        }
+        // Public visitors: never use localhost/old tunnel values from stale storage.
+        if (custom && !custom.includes('127.0.0.1') && !custom.includes('localhost') && !custom.includes('trycloudflare.com')) {
+          return custom.replace(/\/+$/, '');
+        }
         return p.baseUrl.replace(/\/+$/, '');
       }
       return p.baseUrl.replace(/\/+$/, '');

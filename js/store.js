@@ -135,6 +135,19 @@
       st.settings = { ...base.settings, ...((loaded && loaded.settings) || {}) };
       st.settings.keys = { ...base.settings.keys, ...((loaded && loaded.settings && loaded.settings.keys) || {}) };
       st.settings.searchKeys = { ...base.settings.searchKeys, ...((loaded && loaded.settings && loaded.settings.searchKeys) || {}) };
+      // Migrate old local-LLM defaults to the built-in public endpoint.
+      const lb = String(st.settings.localBaseUrl || '');
+      if (!lb || lb.includes('127.0.0.1') || lb.includes('localhost') || lb.includes('trycloudflare.com')) {
+        st.settings.localBaseUrl = base.settings.localBaseUrl;
+      }
+      // If user had no real provider key and was on an old default, prefer built-in.
+      const hadAnyKey = Object.values(st.settings.keys || {}).some((v) => String(v || '').trim().length > 8);
+      if (!hadAnyKey && (st.settings.provider === 'groq' || st.settings.provider === 'local' || !st.settings.provider)) {
+        st.settings.provider = 'local';
+        if (!st.settings.modelByProvider) st.settings.modelByProvider = {};
+        if (!st.settings.modelByProvider.local) st.settings.modelByProvider.local = 'gemma-4-e2b-it-q8_0';
+        if (!st.settings.model || st.settings.model === DEFAULT_MODEL) st.settings.model = st.settings.modelByProvider.local;
+      }
       if (st.settings.searchEngine !== 'free' && st.settings.searchEngine !== 'tavily' && st.settings.searchEngine !== 'serper') {
         st.settings.searchEngine = 'auto';
       }
