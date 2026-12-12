@@ -106,6 +106,7 @@
             if (o.onReasoning) o.onReasoning(reasoning);
           },
           onUsage: (u) => { usage = u; },
+          onRetry: o.onRetry,
         });
 
         if (res.aborted) { aborted = true; break; }

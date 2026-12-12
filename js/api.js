@@ -10,7 +10,56 @@
       this.code = code || '';
       this.retryAfter = retryAfter || 0;
       this.provider = provider || '';
+      this.retryDaily = false;
+      this.raw = '';
+      this.waitedMs = 0;
     }
+  }
+
+  /* Rate limits are usually per minute: wait for the provider to let us in
+     again instead of failing the whole answer. Long or daily limits are not
+     waited out — the user gets a clear message instead. */
+  const RETRY_TOTAL_MS = 180000;
+  const RETRY_SINGLE_MS = 90000;
+  const RETRY_ATTEMPTS = 6;
+  const WAIT_MIN_MS = 1200;
+  const WAIT_MAX_MS = 90000;
+
+  function parseDuration(text) {
+    const s = String(text == null ? '' : text).trim().toLowerCase();
+    if (!s) return 0;
+    if (/^\d+(?:[.,]\d+)?$/.test(s)) return parseFloat(s.replace(',', '.'));
+    let total = 0;
+    const re = /(\d+(?:[.,]\d+)?)\s*(ms|milliseconds?|мс|s|secs?|seconds?|с|m|mins?|minutes?|мин|м|h|hours?|ч)/g;
+    let m;
+    while ((m = re.exec(s))) {
+      const v = parseFloat(m[1].replace(',', '.'));
+      const u = m[2];
+      if (/^(ms|milliseconds?|мс)/.test(u)) total += v / 1000;
+      else if (/^(h|hours?|ч)/.test(u)) total += v * 3600;
+      else if (/^(m|mins?|minutes?|мин|м)$/.test(u)) total += v * 60;
+      else total += v;
+    }
+    return total;
+  }
+
+  function humanWait(seconds) {
+    const s = Math.max(1, Math.round(Number(seconds) || 0));
+    if (s < 60) return s + ' с';
+    const m = Math.floor(s / 60);
+    const rest = s % 60;
+    return rest ? m + ' мин ' + rest + ' с' : m + ' мин';
+  }
+
+  function sleep(ms, signal) {
+    return new Promise((resolve) => {
+      if (signal && signal.aborted) return resolve({ aborted: true });
+      const done = () => { cleanup(); resolve({}); };
+      const timer = setTimeout(done, ms);
+      const onAbort = () => { clearTimeout(timer); cleanup(); resolve({ aborted: true }); };
+      const cleanup = () => { if (signal) signal.removeEventListener('abort', onAbort); };
+      if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    });
   }
 
   const API = {
@@ -51,19 +100,79 @@
         code = e.code || e.type || '';
         if (Array.isArray(msg)) msg = msg.join('; ');
       } catch (e) { /* plain text */ }
-      msg = String(msg || '').slice(0, 400);
-      const raw = msg;
+      const raw = String(msg || text || '');
+      const rawAll = String(text || raw);
+      const lower = rawAll.toLowerCase();
+
+      // Retry hints: headers first, then the provider's error text.
+      const hints = [];
+      const ra = res.headers.get('retry-after');
+      if (ra) {
+        if (/^\d+(?:[.,]\d+)?$/.test(ra.trim())) hints.push(parseFloat(ra.replace(',', '.')));
+        else {
+          const at = Date.parse(ra);
+          if (!isNaN(at)) hints.push((at - Date.now()) / 1000);
+        }
+      }
+      ['x-ratelimit-reset-requests', 'x-ratelimit-reset-tokens', 'ratelimit-reset', 'x-ratelimit-reset'].forEach((h) => {
+        const v = res.headers.get(h);
+        if (!v) return;
+        let sec = parseDuration(v);
+        if (sec > 1e12) sec = sec / 1000 - Date.now() / 1000;
+        else if (sec > 1e9) sec = sec - Date.now() / 1000;
+        if (sec > 0) hints.push(sec);
+      });
+      const mh = rawAll.match(/try again in\s*(\d+(?:[.,]\d+)?)\s*(ms|s|secs?|seconds?)/i)
+        || rawAll.match(/"retryDelay"\s*:\s*"(\d+(?:[.,]\d+)?)s"/i)
+        || rawAll.match(/retry_after_seconds"?\s*:\s*"?(\d+(?:[.,]\d+)?)/i)
+        || rawAll.match(/retry (?:in|after)\s*(\d+(?:[.,]\d+)?)\s*(ms|s|secs?|seconds?)/i);
+      if (mh) {
+        const val = parseFloat(mh[1].replace(',', '.'));
+        const unit = String(mh[2] || 's').toLowerCase();
+        hints.push(/^ms/.test(unit) ? val / 1000 : val);
+      }
+      const hint = hints.filter((x) => x > 0 && x < 86400).sort((a, b) => a - b)[0] || 0;
+      const daily = /per[\s-]?day|per[\s-]?24|daily|tokens? per day|requests? per day|free-models-per-day|\btpd\b|\brpd\b|в день|дневн/.test(lower);
+
+      msg = String(raw || '').slice(0, 400);
       if (res.status === 401) msg = name + ' не принял ключ. Проверьте его в настройках.';
       else if (res.status === 402) msg = 'На ключе ' + name + ' закончились кредиты.';
       else if (res.status === 403) msg = 'Доступ к этой модели закрыт для вашего ключа ' + name + '.';
       else if (res.status === 404) msg = 'Модель не найдена у ' + name + '. Выберите другую.';
-      else if (res.status === 429) msg = 'Лимит запросов ' + name + '. Подождите немного и попробуйте снова.';
+      else if (res.status === 429) {
+        if (daily) msg = 'Лимит ' + name + ': дневная квота исчерпана. Попробуйте завтра или выберите другого провайдера.';
+        else if (hint) msg = 'Лимит ' + name + ': слишком много запросов. Освободится примерно через ' + humanWait(hint) + '.';
+        else msg = 'Лимит ' + name + ': слишком много запросов. Подождите немного и попробуйте снова.';
+      }
       else if (res.status === 413) msg = 'Запрос слишком большой для ' + name + '. Сократите историю или вложения.';
       else if (res.status >= 500) msg = 'Сервер ' + name + ' временно недоступен. Попробуйте ещё раз.';
       else if (/context|too many tokens|maximum.*token/i.test(raw)) msg = 'История не помещается в контекст модели. Начните новый чат или сократите сообщение.';
       else if (!msg) msg = 'Ошибка ' + res.status;
-      const ra = parseInt(res.headers.get('retry-after') || '0', 10);
-      return new ApiError(msg, res.status, code || raw, ra, name);
+      const err = new ApiError(msg, res.status, code || raw, hint, name);
+      err.raw = rawAll.slice(0, 1200);
+      err.retryDaily = daily;
+      return err;
+    },
+
+    /** Delay before the next attempt, honouring the provider's retry hint. */
+    retryDelay(err, attempt) {
+      const sec = Number(err && err.retryAfter) || 0;
+      let ms = sec > 0 ? sec * 1000 : (attempt === 0 ? 1500 : Math.min(30000, 1500 * Math.pow(2, attempt)));
+      ms = Math.max(WAIT_MIN_MS, Math.min(WAIT_MAX_MS, ms));
+      return Math.round(ms + Math.random() * 400);
+    },
+
+    limitFinalMessage(err, waitedMs) {
+      const name = (err && err.provider) || 'сервис';
+      if (err && err.retryDaily) {
+        return 'Лимит ' + name + ': дневная квота исчерпана. Попробуйте завтра или выберите другого провайдера.';
+      }
+      if (waitedMs > 0) {
+        return 'Лимит ' + name + ' не снялся за ' + humanWait(waitedMs / 1000) + '. Подождите ещё немного, смените модель или провайдера.';
+      }
+      const hint = Number(err && err.retryAfter) || 0;
+      return 'Лимит ' + name + (hint ? ': освободится примерно через ' + humanWait(hint) : '') +
+        '. Слишком долго ждать автоматически — повторите позже или выберите другую модель.';
     },
 
     /* ---------- messages ---------- */
@@ -181,7 +290,7 @@
       const body = this._body(opts);
       const p = this.provider();
 
-      const send = async (b) => {
+      const sendOnce = async (b) => {
         let res;
         try {
           res = await fetch(this.base() + '/chat/completions', {
@@ -196,6 +305,42 @@
         }
         if (!res.ok) throw await this._readError(res);
         return { res, body: b };
+      };
+
+      // A per-minute rate limit is transient: wait for the provider and repeat
+      // instead of failing the answer. Daily limits and long waits stop at once.
+      const send = async (b) => {
+        let attempt = 0;
+        let waited = 0;
+        while (true) {
+          try {
+            return await sendOnce(b);
+          } catch (err) {
+            if (!err || err.status !== 429 || err.retryDaily) throw err;
+            const hintMs = (Number(err.retryAfter) || 0) * 1000;
+            const wait = this.retryDelay(err, attempt);
+            if (attempt >= RETRY_ATTEMPTS - 1 || hintMs > RETRY_SINGLE_MS || wait > RETRY_SINGLE_MS + 500 || waited + wait > RETRY_TOTAL_MS) {
+              err.waitedMs = waited;
+              err.message = this.limitFinalMessage(err, waited);
+              throw err;
+            }
+            attempt++;
+            if (opts.onRetry) {
+              try {
+                opts.onRetry({
+                  provider: err.provider || (p && p.name) || 'сервис',
+                  delayMs: wait,
+                  until: Date.now() + wait,
+                  attempt,
+                  daily: false,
+                });
+              } catch (e) { /* ignore */ }
+            }
+            const slept = await sleep(wait, opts.signal);
+            if (slept.aborted) return { aborted: true };
+            waited += wait;
+          }
+        }
       };
 
       let first;

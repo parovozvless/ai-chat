@@ -51,6 +51,7 @@
     paintQueued: false,
     visibleCount: 40,
     workspaceFiles: 0,
+    retryTimer: null,
   };
 
   const native = (() => {
@@ -709,6 +710,62 @@
     return String(s).replace(/"/g, '\\"');
   }
 
+  /* ---------- rate-limit waiting ---------- */
+
+  function retryNoteHTML(info, leftSec) {
+    const name = esc(info.provider || 'сервис');
+    if (leftSec > 0) {
+      return `<span class="retry-note__pulse"></span>Лимит ${name}: жду ${leftSec} с и повторю автоматически. Можно остановить.`;
+    }
+    return `<span class="retry-note__pulse"></span>Лимит ${name}: повторяю запрос…`;
+  }
+
+  function paintRetry(msg) {
+    const cur = state.current;
+    if (!cur || cur.msg !== msg || !cur.el || !cur.el.isConnected) return;
+    const body = cur.el.querySelector('.msg__body');
+    if (!body) return;
+    let el = body.querySelector('.retry-note');
+    if (!msg.retry) {
+      if (el) el.remove();
+      return;
+    }
+    const left = Math.max(0, Math.ceil((msg.retry.until - Date.now()) / 1000));
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'retry-note';
+      body.appendChild(el);
+    }
+    el.innerHTML = retryNoteHTML(msg.retry, left);
+    if (state.stick) scrollToBottom(false);
+  }
+
+  function setRetryStatus(msg, info) {
+    msg.retry = info ? { ...info, until: info.until || (Date.now() + (info.delayMs || 0)) } : null;
+    paintRetry(msg);
+    if (state.retryTimer) {
+      clearInterval(state.retryTimer);
+      state.retryTimer = null;
+    }
+    if (!msg.retry) return;
+    state.retryTimer = setInterval(() => {
+      const cur = state.current;
+      if (!cur || cur.msg !== msg || !msg.retry) {
+        clearInterval(state.retryTimer);
+        state.retryTimer = null;
+        return;
+      }
+      if (Date.now() > msg.retry.until + 1500) {
+        msg.retry = null;
+        paintRetry(msg);
+        clearInterval(state.retryTimer);
+        state.retryTimer = null;
+        return;
+      }
+      paintRetry(msg);
+    }, 500);
+  }
+
   function patchStreaming() {
     const cur = state.current;
     if (!cur || !cur.el || !cur.el.isConnected) return;
@@ -869,9 +926,17 @@
           signal: state.controller.signal,
           confirmExtended,
           onPart: () => scheduleAgentPaint(),
-          onDelta: () => scheduleAgentPaint(),
+          onDelta: () => {
+            if (placeholder.retry) setRetryStatus(placeholder, null);
+            scheduleAgentPaint();
+          },
           onPartUpdate: () => scheduleAgentPaint(),
-          onReasoning: (text) => { placeholder.reasoning = text; scheduleAgentPaint(); },
+          onReasoning: (text) => {
+            if (placeholder.retry) setRetryStatus(placeholder, null);
+            placeholder.reasoning = text;
+            scheduleAgentPaint();
+          },
+          onRetry: (info) => setRetryStatus(placeholder, info),
         });
         placeholder.parts = res.parts || [];
         placeholder.content = res.content || '';
@@ -900,9 +965,18 @@
           messages,
           signal: state.controller.signal,
           stream: settings().streaming !== false,
-          onDelta: (d) => { placeholder.content += d; schedulePaint(); },
-          onReasoning: (d) => { placeholder.reasoning += d; schedulePaint(); },
+          onDelta: (d) => {
+            if (placeholder.retry) setRetryStatus(placeholder, null);
+            placeholder.content += d;
+            schedulePaint();
+          },
+          onReasoning: (d) => {
+            if (placeholder.retry) setRetryStatus(placeholder, null);
+            placeholder.reasoning += d;
+            schedulePaint();
+          },
           onUsage: (u) => { placeholder.usage = u; },
+          onRetry: (info) => setRetryStatus(placeholder, info),
         });
         placeholder.streaming = false;
         placeholder.content = res.content != null ? res.content : placeholder.content;
@@ -928,8 +1002,12 @@
       placeholder.streaming = false;
       placeholder.error = err && err.message ? err.message : 'Неизвестная ошибка';
       placeholder.status = err && err.status;
-      if (err && err.status === 429) placeholder.error = 'Лимит запросов сервиса. Подождите пару секунд и попробуйте снова.';
     } finally {
+      placeholder.retry = null;
+      if (state.retryTimer) {
+        clearInterval(state.retryTimer);
+        state.retryTimer = null;
+      }
       if (state.current && state.current.msg === placeholder) {
         if (el.isConnected) {
           const finalHTML = messageHTML(placeholder, { streaming: false });
