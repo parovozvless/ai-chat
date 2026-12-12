@@ -123,7 +123,7 @@
           </div>
           <div class="sheet__footer">
             <span class="spacer"></span>
-            <button class="btn btn--text" data-act="cancel">Отмена</button>
+            <button class="btn btn--text" data-act="cancel">${esc(o.cancelText || 'Отмена')}</button>
             <button class="btn ${o.danger ? 'btn--filled' : 'btn--filled'}" data-act="ok" ${o.danger ? 'style="background:var(--error);color:var(--on-error)"' : ''}>${esc(o.confirmText || 'ОК')}</button>
           </div>
         </div>`);
@@ -239,6 +239,7 @@
           <button class="icon-btn" data-act="close" aria-label="Закрыть">${ic('close', 20)}</button>
         </div>
         <div class="sheet__body">
+          <div class="mp-providers" id="mpProviders"></div>
           <div class="model-search">
             ${ic('search', 19)}
             <input id="mpSearch" placeholder="Поиск модели" autocomplete="off" spellcheck="false">
@@ -248,18 +249,29 @@
         <div class="sheet__footer">
           <button class="btn btn--text" data-act="refresh">${ic('refresh', 18)} Обновить</button>
           <span class="spacer"></span>
-          <button class="btn btn--tonal" data-act="settings">${ic('key', 18)} API-ключ</button>
+          <button class="btn btn--tonal" data-act="settings">${ic('key', 18)} Ключ и провайдер</button>
         </div>
       </div>`);
     const close = UI.openOverlay(node, { onClose: o.onClose });
     const listEl = node.querySelector('#mpList');
     const searchEl = node.querySelector('#mpSearch');
     const subEl = node.querySelector('#mpSub');
+    const provEl = node.querySelector('#mpProviders');
     let models = [];
     let query = '';
     let selectedId = o.selectedId;
+    let providerId = Store.state.settings.provider || 'groq';
 
     const stars = () => new Set((Store.state.settings.favorites || []));
+
+    function renderProviders() {
+      provEl.innerHTML = (global.Providers ? Providers.all() : []).map((p) => {
+        const has = Providers.hasKey(p.id);
+        return `<button class="mp-provider ${p.id === providerId ? 'is-selected' : ''} ${has ? '' : 'is-empty'}" data-provider="${esc(p.id)}" title="${esc(p.blurb || '')}">
+          <span class="mp-provider__dot"></span>${esc(p.name)}${has ? '' : ' · нет ключа'}
+        </button>`;
+      }).join('');
+    }
 
     function rowHTML(m, selected) {
       const fav = stars().has(m.id);
@@ -308,7 +320,8 @@
         <div class="modelgroup-label">${esc(g.label)}</div>
         ${g.items.map((m) => rowHTML(m, m.id === selectedId)).join('')}
       `).join('');
-      subEl.textContent = `Доступно моделей: ${models.length} · выберите для этого чата`;
+      const p = global.Providers ? Providers.get(providerId) : null;
+      subEl.textContent = `Доступно моделей: ${models.length}${p ? ' · ' + p.name : ''}${p && !Providers.hasKey(p.id) ? ' · ключ не задан' : ''}`;
     }
 
     listEl.addEventListener('click', (e) => {
@@ -341,11 +354,57 @@
     });
     node.querySelector('[data-act="refresh"]').addEventListener('click', () => load(true));
 
-    async function load(force) {
-      subEl.textContent = 'Загружаем список из Groq…';
+    provEl.addEventListener('click', async (e) => {
+      const btn = e.target.closest('[data-provider]');
+      if (!btn) return;
+      const id = btn.getAttribute('data-provider');
+      if (id === providerId) return;
+      providerId = id;
+      renderProviders();
+      if (!Providers.hasKey(id)) {
+        subEl.textContent = Providers.get(id).name + ': сначала добавьте бесплатный ключ';
+        listEl.innerHTML = `<div class="model-list-empty">
+          <p>${esc(Providers.get(id).blurb || '')}</p>
+          <p>Ключ: <a href="${esc(Providers.get(id).keyUrl)}" target="_blank" rel="noopener">${esc(Providers.get(id).keyUrl)}</a></p>
+          <button class="btn btn--tonal" data-act="open-key">Добавить ключ</button>
+        </div>`;
+        listEl.querySelector('[data-act="open-key"]').addEventListener('click', () => {
+          close();
+          setTimeout(() => UI.settingsSheet({ provider: id }), 80);
+        });
+        return;
+      }
+      await activateProvider(id);
+    });
+
+    async function activateProvider(id) {
+      subEl.textContent = 'Переключаю провайдера…';
       listEl.innerHTML = `<div class="model-list-empty">Загрузка…</div>`;
       try {
-        models = await API.listModels(force);
+        models = await Providers.activate(id);
+        const saved = Store.state.settings.modelByProvider && Store.state.settings.modelByProvider[id];
+        const pick = models.find((m) => m.id === saved) || models.find((m) => m.tools) || models[0];
+        if (pick) {
+          selectedId = pick.id;
+          Store.state.settings.model = pick.id;
+          Store.state.settings.modelByProvider[id] = pick.id;
+          if (global.App && App.setModel) App.setModel(pick.id);
+          if (global.App && App.refreshModels) App.refreshModels(false);
+        }
+        renderProviders();
+        render();
+      } catch (err) {
+        subEl.textContent = 'Не удалось переключить провайдера';
+        listEl.innerHTML = `<div class="model-list-empty">${esc(err.message || 'Ошибка сети')}</div>`;
+      }
+    }
+
+    async function load(force) {
+      const p = Providers.get(providerId);
+      subEl.textContent = `Загружаем список из ${p.name}…`;
+      listEl.innerHTML = `<div class="model-list-empty">Загрузка…</div>`;
+      try {
+        models = await API.listModels(force, providerId);
         render();
       } catch (err) {
         subEl.textContent = 'Не удалось загрузить модели';
@@ -354,6 +413,7 @@
         if (r) r.addEventListener('click', () => load(true));
       }
     }
+    renderProviders();
     load(false);
     setTimeout(() => searchEl.focus(), 60);
     return close;
@@ -365,6 +425,14 @@
   UI.settingsSheet = function (opts) {
     const o = opts || {};
     let s = Store.state.settings;
+    if (o.provider && global.Providers && o.provider !== s.provider) {
+      s.provider = o.provider;
+      Store.save();
+      Providers.activate(o.provider).then(() => {
+        if (global.App && App.refreshModels) App.refreshModels(false);
+        render();
+      }).catch(() => {});
+    }
 
     const node = el(`
       <div class="dialog dialog--settings">
@@ -458,19 +526,67 @@
           ${switchRow('showReasoning', 'Показывать размышления', 'Скрытая цепочка мыслей reasoning-моделей')}
           ${switchRow('enterToSend', 'Enter отправляет', 'Shift+Enter — перенос строки')}
         `)}
-        ${section('API', 'key', `
+        ${section('Провайдер и ключ', 'key', (() => {
+          const prov = global.Providers ? Providers.get(s.provider) : null;
+          const key = prov ? Providers.key(prov.id) : '';
+          return `
+          <div class="set-row">
+            <div class="set-row__text"><span class="set-row__title">Сервис</span><span class="set-row__desc">У всех есть бесплатный тариф</span></div>
+            <select class="input set-select" id="providerSel">
+              ${(global.Providers ? Providers.all() : []).map((p) => `<option value="${esc(p.id)}" ${p.id === s.provider ? 'selected' : ''}>${esc(p.name)}${Providers.hasKey(p.id) ? ' ✓' : ''}</option>`).join('')}
+            </select>
+          </div>
+          <div class="set-note">
+            <div>${esc(prov ? prov.blurb : '')}</div>
+            <div class="set-note__row">
+              <a href="${esc(prov ? prov.keyUrl : '')}" target="_blank" rel="noopener" data-act="get-key">${ic('external', 14)} Получить бесплатный ключ</a>
+              <span class="set-note__hint">${esc(prov && prov.keyHint ? prov.keyHint : '')}</span>
+            </div>
+          </div>
           <div class="set-row set-row--stack">
-            <div class="set-row__text"><span class="set-row__title">Ключ Groq API</span><span class="set-row__desc">${CFG.requireKey ? 'console.groq.com/keys · хранится только в этом браузере' : 'console.groq.com/keys · хранится в этом приложении'}</span></div>
+            <div class="set-row__text"><span class="set-row__title">Ключ ${esc(prov ? prov.name : '')}</span><span class="set-row__desc">Запросы идут из браузера напрямую в сервис, ключ нигде не сохраняется на сервере</span></div>
             <div class="keyfield">
-              <input class="input" id="apiKey" type="password" value="${esc(s.apiKey)}" autocomplete="off" spellcheck="false" placeholder="gsk_…">
+              <input class="input" id="apiKey" type="password" value="${esc(key)}" autocomplete="off" spellcheck="false" placeholder="${esc(prov && prov.keyPrefix ? prov.keyPrefix + '…' : 'ключ…')}">
               <button class="icon-btn" data-act="toggle-key" title="Показать">${ic('globe', 18)}</button>
             </div>
           </div>
           <div class="set-row">
-            <div class="set-row__text"><span class="set-row__title">Проверить подключение</span><span class="set-row__desc" id="apiStatus">${esc(o.apiStatus || (s.apiKey ? 'Ключ активен' : 'Ключ не задан'))}</span></div>
+            <div class="set-row__text"><span class="set-row__title">Проверить подключение</span><span class="set-row__desc" id="apiStatus">${esc(o.apiStatus || (key ? 'Ключ сохранён' : 'Ключ не задан'))}</span></div>
             <button class="btn btn--tonal" data-act="test-key">Проверить</button>
           </div>
-          ${s.apiKey ? `<div class="set-row"><div class="set-row__text"><span class="set-row__title">Забыть ключ</span><span class="set-row__desc">Удалить ключ с этого устройства</span></div><button class="btn btn--text btn--danger" data-act="forget-key">Удалить</button></div>` : ''}
+          ${key ? `<div class="set-row"><div class="set-row__text"><span class="set-row__title">Забыть ключ</span><span class="set-row__desc">Удалить ключ ${esc(prov ? prov.name : '')} с этого устройства</span></div><button class="btn btn--text btn--danger" data-act="forget-key">Удалить</button></div>` : ''}
+          `;
+        })())}
+        ${section('Интерпретатор кода', 'code', `
+          ${switchRow('interpreter', 'Агент с файлами', 'Модель может запускать Python, строить графики и создавать файлы')}
+          <div class="set-row">
+            <div class="set-row__text"><span class="set-row__title">Где выполнять</span><span class="set-row__desc">Браузер — всегда доступен и без лимита, сервер — для тяжёлых задач</span></div>
+            <select class="input set-select" id="sandboxSel">
+              <option value="auto" ${s.sandbox === 'auto' ? 'selected' : ''}>Авто</option>
+              <option value="local" ${s.sandbox === 'local' ? 'selected' : ''}>В браузере</option>
+              <option value="remote" ${s.sandbox === 'remote' ? 'selected' : ''}>На сервере</option>
+            </select>
+          </div>
+          ${(() => {
+            const unlocked = !!s.unlockToken;
+            const u = s.extendedUsage || {};
+            const perDay = (global.Sandbox && Sandbox.EXTENDED_PER_DAY) || 10;
+            const used = u.date === new Date().toISOString().slice(0, 10) ? Math.max(0, Number(u.count) || 0) : 0;
+            return `<div class="set-row"><div class="set-row__text"><span class="set-row__title">Расширенные запуски</span><span class="set-row__desc">${unlocked ? 'Лимит снят кодом разблокировки' : `Сегодня: ${used} из ${perDay}${used < perDay ? '' : ' — лимит исчерпан, счётчик обнулится завтра'}`}</span></div></div>`;
+          })()}
+          <div class="set-row set-row--stack">
+            <div class="set-row__text"><span class="set-row__title">Сервер песочницы</span><span class="set-row__desc">Если не отвечает — код выполнится в браузере</span></div>
+            <input class="input" id="remoteUrl" type="url" value="${esc(s.remoteUrl)}" placeholder="https://sandbox.example.com" spellcheck="false">
+          </div>
+          <div class="set-row set-row--stack">
+            <div class="set-row__text"><span class="set-row__title">Код разблокировки</span><span class="set-row__desc" id="unlockStatus">${esc(s.unlockToken ? 'Лимиты сняты' : 'Снимает ограничения песочницы')}</span></div>
+            <div class="keyfield">
+              <input class="input" id="unlockCode" type="password" value="${esc(s.unlockCode)}" placeholder="AIC-…" autocomplete="off" spellcheck="false">
+              <button class="btn btn--tonal" data-act="unlock">Проверить</button>
+            </div>
+          </div>
+          ${sliderRow('agentSteps', 'Шагов агента', 'Сколько раз модель может запустить код за один ответ', 1, 12, 1, (v) => v + '')}
+          <div class="set-note"><div>Первый запуск грузит Python (~10 МБ) с CDN — дальше он уже в кэше браузера. В браузере доступно 8 МБ входных файлов и 20 секунд на запуск. Если не хватает — предложим расширенный режим на сервере, 10 запусков в день.</div></div>
         `)}
         ${section('Данные', 'server', `
           <div class="set-row"><div class="set-row__text"><span class="set-row__title">Экспорт всех чатов</span><span class="set-row__desc">Файл JSON — можно импортировать обратно</span></div><button class="btn btn--outline" data-act="export-all">Скачать</button></div>
@@ -550,14 +666,36 @@
       });
       const keyInp = node.querySelector('#apiKey');
       keyInp.addEventListener('input', () => {
-        s.apiKey = keyInp.value.trim();
+        const pid = s.provider || 'groq';
+        if (!s.keys) s.keys = {};
+        s.keys[pid] = keyInp.value.trim();
         s.persistKey = true;
-        try { sessionStorage.removeItem('groq-chat-session-key'); } catch (e) { /* ignore */ }
-        patch({ apiKey: s.apiKey, persistKey: true });
+        Store.save();
       });
       const toggleKey = node.querySelector('[data-act="toggle-key"]');
       toggleKey.addEventListener('click', () => {
         keyInp.type = keyInp.type === 'password' ? 'text' : 'password';
+      });
+      node.querySelector('#providerSel').addEventListener('change', async (e) => {
+        const id = e.target.value;
+        s.provider = id;
+        Store.save();
+        render();
+        e.target.value = id;
+        try {
+          const models = await Providers.activate(id);
+          const saved = (s.modelByProvider || {})[id];
+          const pick = models.find((m) => m.id === saved) || models.find((m) => m.tools) || models[0];
+          if (pick) {
+            s.model = pick.id;
+            s.modelByProvider = { ...(s.modelByProvider || {}), [id]: pick.id };
+            if (global.App) { App.setModel(pick.id); App.refreshModels(false); }
+          }
+        } catch (err) {
+          UI.snackbar(err.message || 'Не удалось переключить провайдера');
+        }
+        s = Store.state.settings;
+        render();
       });
       node.querySelector('[data-act="test-key"]').addEventListener('click', async (e) => {
         const status = node.querySelector('#apiStatus');
@@ -565,8 +703,7 @@
         btn.disabled = true;
         status.textContent = 'Проверяем…';
         try {
-          API.modelsCache = null;
-          const n = await API.testKey();
+          const n = await API.testKey(s.provider);
           status.textContent = `Ключ работает · моделей: ${n}`;
           if (global.App) App.refreshModels(true);
         } catch (err) {
@@ -578,14 +715,48 @@
       if (forget) forget.addEventListener('click', async () => {
         const ok = await UI.confirm({ title: 'Удалить ключ?', text: 'Ключ будет удалён с этого устройства. Чаты останутся.', confirmText: 'Удалить', danger: true });
         if (!ok) return;
-        s.apiKey = '';
-        s.persistKey = true;
-        try { sessionStorage.removeItem('groq-chat-session-key'); } catch (e) { /* ignore */ }
+        const pid = s.provider || 'groq';
+        if (s.keys) s.keys[pid] = '';
         Store.save(true);
-        UI.closeOverlay(true);
-        if (global.Onboarding) global.Onboarding.show();
-        else if (global.UI) global.UI.snackbar('Ключ удалён');
+        render();
+        if (global.App) App.refreshModels(false);
       });
+      const sandboxSel = node.querySelector('#sandboxSel');
+      if (sandboxSel) sandboxSel.addEventListener('change', () => {
+        s.sandbox = sandboxSel.value;
+        patch({ sandbox: s.sandbox });
+      });
+      const remoteUrl = node.querySelector('#remoteUrl');
+      if (remoteUrl) remoteUrl.addEventListener('change', () => {
+        s.remoteUrl = remoteUrl.value.trim();
+        patch({ remoteUrl: s.remoteUrl });
+        if (global.Sandbox) Sandbox.Remote.state = 'unknown';
+      });
+      const unlockCode = node.querySelector('#unlockCode');
+      if (unlockCode) {
+        unlockCode.addEventListener('input', () => { s.unlockCode = unlockCode.value.trim(); Store.save(); });
+        node.querySelector('[data-act="unlock"]').addEventListener('click', async (e) => {
+          const status = node.querySelector('#unlockStatus');
+          const btn = e.currentTarget;
+          if (!global.Sandbox || !Sandbox.Remote.enabled()) {
+            status.textContent = 'Сначала укажите URL сервера песочницы';
+            return;
+          }
+          btn.disabled = true;
+          status.textContent = 'Проверяем…';
+          try {
+            const data = await Sandbox.Remote.unlock(unlockCode.value.trim());
+            s.unlockToken = data.token || '';
+            s.unlockCode = '';
+            unlockCode.value = '';
+            Store.save(true);
+            status.textContent = 'Код принят: лимиты песочницы сняты на 30 дней';
+          } catch (err) {
+            status.textContent = err.message || 'Код не подошёл';
+          }
+          btn.disabled = false;
+        });
+      }
       node.querySelector('[data-act="pick-model"]').addEventListener('click', () => {
         close();
         setTimeout(() => UI.modelPicker({
@@ -599,15 +770,15 @@
         const ok = await UI.confirm({ title: 'Удалить всё?', text: 'Все чаты и настройки будут удалены с этого устройства. Ключ API тоже.', confirmText: 'Удалить', danger: true });
         if (!ok) return;
         Store.clearAll();
-        Store.state.settings.apiKey = '';
+        Store.state.settings.keys = {};
         Store.save(true);
         UI.closeOverlay(true);
         if (global.App) App.hardReset();
       });
       node.querySelector('[data-act="reset"]').addEventListener('click', async () => {
-        const ok = await UI.confirm({ title: 'Сбросить настройки?', text: 'Оформление, параметры генерации и ключ вернутся к значениям по умолчанию. Чаты останутся.', confirmText: 'Сбросить' });
+        const ok = await UI.confirm({ title: 'Сбросить настройки?', text: 'Оформление, параметры генерации и ключи вернутся к значениям по умолчанию. Чаты останутся.', confirmText: 'Сбросить' });
         if (!ok) return;
-        Store.state.settings = { ...DEFAULT_SETTINGS, apiKey: Store.state.settings.apiKey, favorites: [] };
+        Store.state.settings = { ...DEFAULT_SETTINGS, keys: { ...Store.state.settings.keys }, clientId: Store.state.settings.clientId, extendedUsage: Store.state.settings.extendedUsage || { date: '', count: 0 }, favorites: [] };
         Store.save(true);
         s = Store.state.settings;
         render();

@@ -32,9 +32,9 @@
 
   const SUGGESTIONS = [
     { icon: 'sparkles', title: 'Придумай идеи', desc: '10 идей для пет-проекта на выходные', prompt: 'Придумай 10 идей для пет-проекта, который можно сделать за выходные. Разные по сложности, с кратким описанием стека и фишкой каждой идеи.' },
+    { icon: 'file', title: 'Сделай файл', desc: 'таблица, график и готовый xlsx', prompt: 'Сгенерируй данные о продажах за год по пяти категориям, построй два графика и сохрани всё в Excel-файл sales.xlsx. Покажи итоговую таблицу.' },
     { icon: 'code', title: 'Разбери код', desc: 'баги, запахи и улучшения', prompt: 'Выступи в роли строгого код-ревьюера. Найди баги, слабые места и предложи конкретные улучшения. Вот код:\n\n```\n\n```' },
     { icon: 'book', title: 'Объясни сложное', desc: 'как будто мне двенадцать', prompt: 'Объясни, как работает HTTPS, так, чтобы понял двенадцатилетний. С примерами, без лишнего жаргона.' },
-    { icon: 'file', title: 'Перепиши текст', desc: 'короче, яснее, без воды', prompt: 'Перепиши текст короче и яснее, сохранив смысл. Убери канцелярит и воду:\n\n' },
   ];
 
   const state = {
@@ -50,6 +50,7 @@
     current: null,
     paintQueued: false,
     visibleCount: 40,
+    workspaceFiles: 0,
   };
 
   const native = (() => {
@@ -150,7 +151,7 @@
       if (!state.models.length) state.models = FALLBACK_MODELS.slice();
       Renderer.header();
       if (err.status === 401) {
-        UI.snackbar('Groq не принял ключ API', { action: 'Настройки', onAction: openSettings });
+        UI.snackbar((global.Providers ? Providers.current().name : 'Сервис') + ' не принял ключ API', { action: 'Настройки', onAction: openSettings });
       }
     } finally {
       state.loadingModels = false;
@@ -161,6 +162,9 @@
     const chat = Store.activeChat();
     if (chat) { chat.model = id; Store.save(); }
     settings().model = id;
+    if (global.Providers) {
+      settings().modelByProvider = { ...(settings().modelByProvider || {}), [settings().provider]: id };
+    }
     Store.save();
     Renderer.header();
     Renderer.composerMeta();
@@ -178,6 +182,7 @@
       this.thread();
       this.composerMeta();
       this.sendButton();
+      updateFilesButton();
       UI.Icons.hydrate(document);
     },
 
@@ -363,19 +368,102 @@
       bits.push(`<span class="stat">${ic('bolt', 13)} ${Math.round(u.completion_tokens / u.completion_time)} tok/s</span>`);
     }
     if (u.total_tokens) bits.push(`<span class="stat">${ic('cpu', 13)} ${fmt(u.total_tokens)} токенов</span>`);
+    if (msg.steps) bits.push(`<span class="stat">${ic('code', 13)} ${msg.steps} ${plural(msg.steps, 'шаг', 'шага', 'шагов')}</span>`);
+    const fileCount = (msg.parts || []).reduce((n, p) => n + (p.type === 'tool' ? (p.files || []).length : 0), 0);
+    if (fileCount) bits.push(`<span class="stat">${ic('file', 13)} ${fileCount} ${plural(fileCount, 'файл', 'файла', 'файлов')}</span>`);
+    if (msg.contextDropped) bits.push(`<span class="stat" title="Старые сообщения не поместились в контекст">${ic('info', 13)} сокращено</span>`);
     if (msg.aborted) bits.push('<span class="stat">остановлено</span>');
     return bits.length ? `<div class="msg__stats">${bits.join('')}</div>` : '';
+  }
+
+  const TOOL_META = {
+    run_python: { label: 'Python', icon: 'code', lang: 'python' },
+    run_shell: { label: 'Shell', icon: 'server', lang: 'bash' },
+    list_files: { label: 'Список файлов', icon: 'file', lang: '' },
+    read_file: { label: 'Чтение файла', icon: 'file', lang: '' },
+    write_file: { label: 'Запись файла', icon: 'file', lang: '' },
+  };
+
+  function stepStatus(part) {
+    if (part.status === 'error') return 'ошибка';
+    if (part.status === 'stopped') return 'остановлено';
+    if (part.status === 'running') return part.meta ? esc(part.meta) : 'выполняется…';
+    if (part.status === 'done') return 'готово';
+    return 'в очереди';
+  }
+
+  function stepFilesHTML(part) {
+    const files = (part.files || []).filter((f) => f && f.name);
+    if (!files.length) return '';
+    return `<div class="step__files">${files.map((f) => `<button class="filechip" data-action="download-file" data-file="${esc(f.name)}" title="Скачать ${esc(f.name)}">
+      <span class="filechip__icon">${ic('file', 16)}</span>
+      <span class="filechip__name">${esc(f.name)}</span>
+      <span class="filechip__size">${f.size ? esc(Files.human(f.size)) : ''}</span>
+      <span class="filechip__dl">${ic('download', 14)}</span>
+    </button>`).join('')}</div>`;
+  }
+
+  function stepCardHTML(part) {
+    const meta = TOOL_META[part.tool] || { label: part.tool || 'Инструмент', icon: 'code', lang: '' };
+    const code = part.code || '';
+    const open = part.open === true || part.status === 'running' || part.status === 'error';
+    const out = [];
+    if (part.stdout) out.push(`<div class="step__label">Вывод</div><pre class="step__out">${esc(part.stdout)}</pre>`);
+    if (part.stderr) out.push(`<div class="step__label">stderr</div><pre class="step__out step__out--err">${esc(part.stderr)}</pre>`);
+    if (part.result) out.push(`<div class="step__label">Результат</div><pre class="step__out">${esc(part.result)}</pre>`);
+    if (part.error) out.push(`<div class="step__err">${ic('alert', 15)} ${esc(part.error)}</div>`);
+    if (part.note) out.push(`<div class="step__note">${esc(part.note)}</div>`);
+    const argLine = part.tool === 'read_file' ? `Файл: ${esc(part.args && part.args.name || '')}`
+      : part.tool === 'write_file' ? `Файл: ${esc(part.args && part.args.name || '')} · ${Files.human(new TextEncoder().encode(String(part.args && part.args.content || '')).length)}`
+      : part.tool === 'list_files' ? 'Рабочая папка /mnt/data'
+      : '';
+    return `<div class="step ${open ? 'is-open' : ''} step--${esc(part.status || 'queued')}" data-step="${esc(part.id)}">
+      <button class="step__head" type="button" data-action="toggle-step">
+        <span class="step__icon">${ic(meta.icon, 15)}</span>
+        <span class="step__name">${esc(meta.label)}</span>
+        ${part.status === 'running' ? '<span class="step__spinner"></span>' : ''}
+        <span class="step__status">${stepStatus(part)}</span>
+        <span class="step__meta">${part.ms ? (part.ms / 1000).toFixed(part.ms < 1000 ? 2 : 1) + ' с' : ''}</span>
+        <span class="step__meta">${part.engine === 'remote' ? 'blitz' : part.engine === 'local' ? 'браузер' : ''}</span>
+        <span class="step__chev">${ic('expand-more', 16)}</span>
+      </button>
+      <div class="step__body">
+        ${argLine ? `<div class="step__arg">${argLine}</div>` : ''}
+        ${code ? `<div class="codeblock codeblock--step">
+          <div class="codeblock__head"><span class="codeblock__lang">${esc(meta.lang || 'код')}</span><span class="codeblock__tools"><button class="codeblock__run" type="button" data-run-code="${esc(meta.lang || 'python')}" aria-label="Выполнить ещё раз">Ещё раз</button><button class="codeblock__copy" type="button" aria-label="Copy code">Копировать</button></span></div>
+          <pre><code>${esc(code)}</code></pre>
+        </div>` : ''}
+        ${out.join('')}
+        ${stepFilesHTML(part)}
+      </div>
+    </div>`;
+  }
+
+  function partHTML(part, streaming) {
+    if (!part) return '';
+    if (part.type === 'text') {
+      return `<div class="md" data-part="${esc(part.id)}">${mdHTML(part.text || '')}${streaming && part.done === false ? '<span class="caret"></span>' : ''}</div>`;
+    }
+    if (part.type === 'tool') return stepCardHTML(part);
+    return '';
   }
 
   function messageHTML(msg, opts) {
     const o = opts || {};
     if (msg.role === 'user') {
       const atts = (msg.attachments || []).map((a) => `<img src="${esc(a.dataUrl)}" alt="${esc(a.name || 'изображение')}" data-action="open-image">`).join('');
+      const files = (msg.files || []).map((f) => `<button class="filechip" data-action="download-file" data-file="${esc(f.name)}" title="Скачать ${esc(f.name)}">
+        <span class="filechip__icon">${ic('file', 16)}</span>
+        <span class="filechip__name">${esc(f.name)}</span>
+        <span class="filechip__size">${f.size ? esc(Files.human(f.size)) : ''}</span>
+        <span class="filechip__dl">${ic('download', 14)}</span>
+      </button>`).join('');
       return `<article class="msg msg--user" data-msg="${esc(msg.id)}">
         <div class="msg__head"><span class="msg__meta">Вы · ${timeOf(msg.createdAt)}</span></div>
         <div class="msg__body">
           ${msg.content ? `<div class="msg__bubble">${esc(msg.content)}</div>` : ''}
           ${atts ? `<div class="msg__attachments">${atts}</div>` : ''}
+          ${files ? `<div class="msg__files">${files}</div>` : ''}
         </div>
         <div class="msg__actions">
           <button class="icon-btn" data-action="copy-msg" title="Копировать">${ic('copy', 18)}</button>
@@ -391,8 +479,18 @@
     if (msg.error) {
       body.push(`<div class="msg__error">${ic('alert', 20)}<div><strong>Не получилось</strong>${esc(msg.error)}${msg.status === 401 ? `<br><button data-action="open-settings">${ic('key', 15)} Открыть настройки</button>` : ''}<br><button data-action="regenerate">${ic('refresh', 15)} Попробовать снова</button></div></div>`);
     }
-    if (msg.content) body.push(`<div class="md">${mdHTML(msg.content)}${msg.streaming ? '<span class="caret"></span>' : ''}</div>`);
-    if (msg.streaming && !msg.content) {
+    if (msg.parts && msg.parts.length) {
+      msg.parts.forEach((p) => body.push(partHTML(p, msg.streaming)));
+      if (msg.streaming && !msg.content && !msg.parts.some((p) => p.type === 'text' && p.text)) {
+        const last = msg.parts[msg.parts.length - 1];
+        if (last && last.type === 'tool' && last.status === 'running') {
+          body.push(`<div class="thinking"><span class="thinking__dots"><i></i><i></i><i></i></span>${esc(last.tool === 'run_python' ? 'Выполняю код…' : 'Работаю с файлами…')}</div>`);
+        }
+      }
+    } else if (msg.content) {
+      body.push(`<div class="md">${mdHTML(msg.content)}${msg.streaming ? '<span class="caret"></span>' : ''}</div>`);
+    }
+    if (msg.streaming && !msg.parts && !msg.content) {
       body.push(`<div class="thinking"><span class="thinking__dots"><i></i><i></i><i></i></span>${msg.reasoning ? 'Думает…' : 'Готовит ответ…'}</div>`);
     }
     if (!msg.streaming) body.push(statsHTML(msg));
@@ -447,7 +545,7 @@
 
   function canSend() {
     const text = $('#input').value.trim();
-    return !!(text || state.attachments.length);
+    return !!(text || state.attachments.length || state.workspaceFiles);
   }
 
   function renderAttachments() {
@@ -472,6 +570,21 @@
       Renderer.sendButton();
       autoGrow();
     }).catch(() => UI.snackbar('Не удалось прочитать изображение'));
+  }
+
+  /* Images go to the model, everything else becomes a workspace file for the
+     interpreter (and is listed in the composer). */
+  function addFiles(fileList) {
+    const files = Array.from(fileList || []);
+    files.forEach((file) => {
+      if (/^image\//.test(file.type)) { addAttachment(file); return; }
+      const chat = Store.ensureChat();
+      Files.addUpload(chat.id, file).then(async () => {
+        UI.snackbar(`Файл ${file.name} добавлен в рабочую папку`, { action: 'Файлы', onAction: openFiles });
+        updateFilesButton();
+        Renderer.thread();
+      }).catch((err) => UI.snackbar(err.message || 'Не удалось добавить файл'));
+    });
   }
 
   function compressImage(file) {
@@ -518,6 +631,9 @@
     const firstUser = chat.messages.find((m) => m.role === 'user');
     if (!firstUser) return 'Новый чат';
     let text = (firstUser.content || '').replace(/\s+/g, ' ').trim();
+    if (/^Опиши, что на изображении\./.test(text)) text = 'Изображение';
+    else if (/^Посмотри файлы в рабочей папке/.test(text)) text = 'Файлы';
+    if (text === 'Изображение' || text === 'Файлы') return text;
     if (!text && firstUser.attachments && firstUser.attachments.length) text = 'Изображение';
     if (!text) return 'Новый чат';
     const raw = text;
@@ -534,17 +650,21 @@
 
   async function send() {
     if (state.streaming) return;
-    if (CFG.requireKey && !settings().apiKey.trim()) {
+    if (global.Providers && !Providers.hasKey()) {
       if (global.Onboarding) global.Onboarding.show();
-      else UI.snackbar('Сначала добавьте API-ключ');
+      else UI.snackbar('Сначала добавьте бесплатный API-ключ');
       return;
     }
     const ta = $('#input');
     const text = ta.value.trim();
-    if (!text && !state.attachments.length) return;
     const chat = Store.ensureChat();
     if (!chat.model) chat.model = settings().model;
-    const promptText = text || (state.attachments.length ? 'Опиши, что на изображении.' : '');
+    const workspace = await Files.load(chat.id).catch(() => []);
+    if (!text && !state.attachments.length && !workspace.length) return;
+    let promptText = text || (state.attachments.length ? 'Опиши, что на изображении.' : 'Посмотри файлы в рабочей папке и скажи, что с ними можно сделать.');
+    if (workspace.length) {
+      promptText += `\n\n[Файлы в рабочей папке: ${workspace.map((f) => f.name).join(', ')}]`;
+    }
     const model = modelById(currentModelId());
     if (state.attachments.length && model && !model.vision) {
       UI.snackbar(`Выберите модель с поддержкой изображений`, { action: 'Модели', onAction: openModelPicker });
@@ -557,6 +677,7 @@
       createdAt: Date.now(),
       model: currentModelId(),
       attachments: state.attachments.slice(),
+      files: workspace.map((f) => ({ name: f.name, size: f.size })),
     };
     chat.messages.push(msg);
     if (!chat.messages.some((m) => m.role === 'assistant' && chat.messages.indexOf(m) < chat.messages.length - 1) && chat.title === 'Новый чат') {
@@ -632,14 +753,88 @@
     requestAnimationFrame(() => { state.paintQueued = false; patchStreaming(); });
   }
 
+  function scheduleAgentPaint() {
+    if (state.paintQueued) return;
+    state.paintQueued = true;
+    requestAnimationFrame(() => { state.paintQueued = false; agentPaint(); });
+  }
+
+  function agentPaint() {
+    const cur = state.current;
+    if (!cur || !cur.el || !cur.el.isConnected) return;
+    const msg = cur.msg;
+    const body = cur.el.querySelector('.msg__body');
+    if (!body) return;
+    const thinking = body.querySelector('.thinking');
+    if (thinking) thinking.remove();
+
+    if (msg.reasoning && settings().showReasoning) {
+      let reasoning = body.querySelector('.reasoning');
+      if (!reasoning) {
+        const tmp = document.createElement('div');
+        tmp.innerHTML = reasoningHTML(msg, true);
+        reasoning = tmp.firstElementChild;
+        body.insertBefore(reasoning, body.firstChild);
+      }
+      const rmd = reasoning.querySelector('.reasoning__body .md');
+      if (rmd && msg.reasoning !== rmd.__src) { rmd.innerHTML = mdHTML(msg.reasoning); rmd.__src = msg.reasoning; }
+      const words = (msg.reasoning || '').trim().split(/\s+/).filter(Boolean).length;
+      const meta = reasoning.querySelector('.reasoning__meta');
+      if (meta) meta.textContent = words ? '· ' + words + ' ' + plural(words, 'слово', 'слова', 'слов') : '';
+    }
+
+    (msg.parts || []).forEach((part) => {
+      if (part.type === 'text') {
+        let node = body.querySelector(`[data-part="${cssEsc(part.id)}"]`);
+        if (!node) {
+          const tmp = document.createElement('div');
+          tmp.innerHTML = partHTML(part, msg.streaming);
+          node = tmp.firstElementChild;
+          body.appendChild(node);
+          node.__src = part.text;
+        } else if (msg.streaming && part.text !== node.__src) {
+          node.innerHTML = mdHTML(part.text || '') + (part.done === false ? '<span class="caret"></span>' : '');
+          node.__src = part.text;
+        }
+      } else if (part.type === 'tool') {
+        const sig = JSON.stringify([part.status, part.stdout, part.stderr, part.result, part.error, part.files, part.ms, part.note, part.open, part.meta]);
+        const node = body.querySelector(`[data-step="${cssEsc(part.id)}"]`);
+        if (!node) {
+          const tmp = document.createElement('div');
+          tmp.innerHTML = stepCardHTML(part);
+          const fresh = tmp.firstElementChild;
+          fresh.__sig = sig;
+          body.appendChild(fresh);
+        } else if (node.__sig !== sig) {
+          const tmp = document.createElement('div');
+          tmp.innerHTML = stepCardHTML(part);
+          const fresh = tmp.firstElementChild;
+          fresh.__sig = sig;
+          node.replaceWith(fresh);
+        }
+      }
+    });
+
+    if (msg.streaming && !(msg.parts || []).some((p) => p.type === 'text' && p.text) && !body.querySelector('.thinking')) {
+      const running = (msg.parts || []).some((p) => p.type === 'tool' && p.status === 'running');
+      if (!running) {
+        body.insertAdjacentHTML('beforeend', `<div class="thinking"><span class="thinking__dots"><i></i><i></i><i></i></span>Готовит ответ…</div>`);
+      }
+    }
+    if (state.stick) scrollToBottom(false);
+    updateScrollButton();
+  }
+
   async function generate(chat) {
     if (state.streaming) return;
     const modelId = chat.model || settings().model;
+    const modelInfo = modelById(modelId);
     const placeholder = {
       id: uid(),
       role: 'assistant',
       content: '',
       reasoning: '',
+      parts: [],
       model: modelId,
       createdAt: Date.now(),
       streaming: true,
@@ -657,41 +852,83 @@
     Renderer.composerMeta();
     scrollToBottom(false);
     const history = chat.messages.slice(0, -1);
-    const messages = API.buildMessages(history, settings().systemPrompt);
+    const useAgent = !!settings().interpreter && !(modelInfo && modelInfo.tools === false);
 
     try {
-      const res = await API.chat({
-        model: modelId,
-        messages,
-        signal: state.controller.signal,
-        onDelta: (d) => { placeholder.content += d; schedulePaint(); },
-        onReasoning: (d) => { placeholder.reasoning += d; schedulePaint(); },
-        onUsage: (u) => { placeholder.usage = u; },
-      });
-      placeholder.streaming = false;
-      placeholder.content = res.content != null ? res.content : placeholder.content;
-      placeholder.reasoning = res.reasoning || placeholder.reasoning;
-      placeholder.usage = res.usage || placeholder.usage;
-      placeholder.elapsed = res.elapsed || 0;
-      placeholder.ttft = res.ttft || 0;
-      placeholder.aborted = !!res.aborted;
-      if (!placeholder.content && !placeholder.reasoning) {
-        if (placeholder.aborted) {
-          chat.messages = chat.messages.filter((m) => m !== placeholder);
-          el.remove();
-          UI.snackbar('Генерация остановлена');
-        } else {
-          placeholder.error = 'Модель вернула пустой ответ. Попробуйте другую модель или переформулируйте запрос.';
+      if (useAgent) {
+        const engine = await Sandbox.pick();
+        const tools = Sandbox.tools(engine);
+        const res = await Agent.run({
+          chat,
+          model: modelId,
+          modelInfo: modelInfo || {},
+          history,
+          tools,
+          systemPrompt: Agent.systemPrompt(settings().systemPrompt),
+          maxSteps: settings().agentSteps || 6,
+          signal: state.controller.signal,
+          confirmExtended,
+          onPart: () => scheduleAgentPaint(),
+          onDelta: () => scheduleAgentPaint(),
+          onPartUpdate: () => scheduleAgentPaint(),
+          onReasoning: (text) => { placeholder.reasoning = text; scheduleAgentPaint(); },
+        });
+        placeholder.parts = res.parts || [];
+        placeholder.content = res.content || '';
+        placeholder.reasoning = res.reasoning || placeholder.reasoning;
+        placeholder.usage = res.usage || placeholder.usage;
+        placeholder.elapsed = res.elapsed || 0;
+        placeholder.aborted = !!res.aborted;
+        placeholder.steps = res.steps || 0;
+        placeholder.contextDropped = res.contextDropped || 0;
+        placeholder.engine = engine;
+        placeholder.streaming = false;
+        if (!placeholder.content && !placeholder.parts.length) {
+          if (placeholder.aborted) {
+            chat.messages = chat.messages.filter((m) => m !== placeholder);
+            el.remove();
+            UI.snackbar('Генерация остановлена');
+          } else {
+            placeholder.error = 'Модель вернула пустой ответ. Попробуйте другую модель или переформулируйте запрос.';
+          }
         }
-      }
-      if (placeholder.aborted && (placeholder.content || placeholder.reasoning)) {
-        placeholder.error = null;
+        if (placeholder.aborted && placeholder.content) placeholder.error = null;
+      } else {
+        const messages = API.buildMessages(history, settings().systemPrompt, { modelInfo, maxTokens: settings().maxTokens });
+        const res = await API.chat({
+          model: modelId,
+          messages,
+          signal: state.controller.signal,
+          stream: settings().streaming !== false,
+          onDelta: (d) => { placeholder.content += d; schedulePaint(); },
+          onReasoning: (d) => { placeholder.reasoning += d; schedulePaint(); },
+          onUsage: (u) => { placeholder.usage = u; },
+        });
+        placeholder.streaming = false;
+        placeholder.content = res.content != null ? res.content : placeholder.content;
+        placeholder.reasoning = res.reasoning || placeholder.reasoning;
+        placeholder.usage = res.usage || placeholder.usage;
+        placeholder.elapsed = res.elapsed || 0;
+        placeholder.ttft = res.ttft || 0;
+        placeholder.aborted = !!res.aborted;
+        if (!placeholder.content && !placeholder.reasoning) {
+          if (placeholder.aborted) {
+            chat.messages = chat.messages.filter((m) => m !== placeholder);
+            el.remove();
+            UI.snackbar('Генерация остановлена');
+          } else {
+            placeholder.error = 'Модель вернула пустой ответ. Попробуйте другую модель или переформулируйте запрос.';
+          }
+        }
+        if (placeholder.aborted && (placeholder.content || placeholder.reasoning)) {
+          placeholder.error = null;
+        }
       }
     } catch (err) {
       placeholder.streaming = false;
       placeholder.error = err && err.message ? err.message : 'Неизвестная ошибка';
       placeholder.status = err && err.status;
-      if (err && err.status === 429) placeholder.error = 'Лимит запросов Groq. Подождите пару секунд и попробуйте снова.';
+      if (err && err.status === 429) placeholder.error = 'Лимит запросов сервиса. Подождите пару секунд и попробуйте снова.';
     } finally {
       if (state.current && state.current.msg === placeholder) {
         if (el.isConnected) {
@@ -708,6 +945,7 @@
       Renderer.composerMeta();
       Renderer.sidebar();
       Renderer.header();
+      updateFilesButton();
       Store.save(true);
       if (placeholder.error) scrollToBottom(false, true);
     }
@@ -950,7 +1188,7 @@
   }
 
   function exportAll() {
-    downloadFile('groq-chat-export.json', JSON.stringify(Store.exportAll(), null, 2), 'application/json');
+    downloadFile('ai-chat-export.json', JSON.stringify(Store.exportAll(), null, 2), 'application/json');
     UI.snackbar('Экспорт готов');
   }
 
@@ -975,6 +1213,212 @@
       reader.readAsText(file);
     });
     input.click();
+  }
+
+  /* ============================================================
+     Files panel
+     ============================================================ */
+  async function downloadNamedFile(name) {
+    const chat = Store.activeChat();
+    if (!chat || !name) return;
+    const files = await Files.load(chat.id);
+    const file = files.find((f) => f.name === name);
+    if (file) Files.download(chat.id, file);
+    else UI.snackbar('Файл не найден в рабочей папке');
+  }
+
+  async function updateFilesButton() {
+    const btn = $('#filesBtn');
+    if (!btn) return;
+    const chat = Store.activeChat();
+    let files = [];
+    try { files = chat ? await Files.load(chat.id) : []; } catch (e) { files = []; }
+    btn.hidden = !files.length;
+    state.workspaceFiles = files.length;
+    if (!state.streaming) Renderer.sendButton();
+    const badge = $('#filesBadge');
+    if (badge) {
+      badge.hidden = !files.length;
+      badge.textContent = files.length ? String(files.length) : '';
+    }
+  }
+
+  function filePreview(file) {
+    if (Files.isImage(file)) {
+      UI.lightbox(Files.url(Store.activeChat()?.id, file));
+      return;
+    }
+    if (Files.isPdf(file)) {
+      global.open(Files.url(Store.activeChat()?.id, file), '_blank', 'noopener');
+      return;
+    }
+    if (Files.isText(file)) {
+      Files.text(file, 100000).then((text) => {
+        const node = UI.el(`<div class="dialog dialog--wide">
+          <div class="sheet__head"><div class="sheet__titles"><div class="sheet__title">${esc(file.name)}</div><div class="sheet__sub">${esc(Files.human(file.size))}</div></div><button class="icon-btn" data-act="close" aria-label="Закрыть">${ic('close', 20)}</button></div>
+          <div class="sheet__body"><pre class="step__out filepreview">${esc(text)}</pre></div>
+        </div>`);
+        const close = UI.openOverlay(node);
+        node.querySelector('[data-act="close"]').addEventListener('click', close);
+      });
+      return;
+    }
+    UI.snackbar('Предпросмотра нет — можно скачать файл');
+  }
+
+  function openFiles() {
+    const chat = Store.activeChat();
+    const node = UI.el(`<div class="dialog dialog--wide">
+      <div class="sheet__head">
+        <div class="sheet__titles"><div class="sheet__title">Рабочая папка</div><div class="sheet__sub" id="fpSub">Файлы этого чата · /mnt/data</div></div>
+        <button class="icon-btn" data-act="close" aria-label="Закрыть">${ic('close', 20)}</button>
+      </div>
+      <div class="sheet__body"><div id="fpList" class="filelist"></div></div>
+      <div class="sheet__footer">
+        <button class="btn btn--text" data-act="upload">${ic('upload', 18)} Загрузить</button>
+        <span class="spacer"></span>
+        <button class="btn btn--tonal" data-act="zip">${ic('download', 18)} Скачать всё</button>
+      </div>
+    </div>`);
+    const close = UI.openOverlay(node);
+    const list = node.querySelector('#fpList');
+
+    async function render() {
+      if (!chat) {
+        list.innerHTML = '<div class="model-list-empty">Начните чат, чтобы получить рабочую папку.</div>';
+        return;
+      }
+      const files = await Files.load(chat.id);
+      node.querySelector('#fpSub').textContent = files.length ? `${files.length} ${plural(files.length, 'файл', 'файла', 'файлов')} · /mnt/data` : 'Папка пуста · /mnt/data';
+      if (!files.length) {
+        list.innerHTML = `<div class="model-list-empty">Пока пусто. Попросите модель сделать файл или загрузите свой — код в песочнице увидит его в /mnt/data.</div>`;
+        return;
+      }
+      list.innerHTML = files.map((f) => `<div class="filerow" data-name="${esc(f.name)}">
+        <span class="filerow__icon">${Files.isImage(f) ? ic('image', 18) : ic('file', 18)}</span>
+        <span class="filerow__text"><span class="filerow__name">${esc(f.name)}</span><span class="filerow__meta">${esc(Files.human(f.size))}${f.source === 'upload' ? ' · загружен' : ''}</span></span>
+        <button class="icon-btn" data-file-act="preview" title="Открыть">${ic('external', 17)}</button>
+        <button class="icon-btn" data-file-act="download" title="Скачать">${ic('download', 17)}</button>
+        <button class="icon-btn" data-file-act="delete" title="Удалить">${ic('trash', 17)}</button>
+      </div>`).join('');
+    }
+
+    list.addEventListener('click', async (e) => {
+      const btn = e.target.closest('[data-file-act]');
+      if (!btn || !chat) return;
+      const row = btn.closest('[data-name]');
+      const name = row.getAttribute('data-name');
+      const files = await Files.load(chat.id);
+      const file = files.find((f) => f.name === name);
+      if (!file) return;
+      const act = btn.getAttribute('data-file-act');
+      if (act === 'preview') filePreview(file);
+      if (act === 'download') Files.download(chat.id, file);
+      if (act === 'delete') {
+        await Files.remove(chat.id, name);
+        render();
+        updateFilesButton();
+        Renderer.thread();
+      }
+    });
+
+    node.querySelector('[data-act="close"]').addEventListener('click', close);
+    node.querySelector('[data-act="upload"]').addEventListener('click', () => {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.multiple = true;
+      input.addEventListener('change', async () => {
+        if (!chat) return;
+        for (const file of Array.from(input.files || [])) {
+          try { await Files.addUpload(chat.id, file); } catch (err) { UI.snackbar(err.message || 'Не удалось добавить файл'); }
+        }
+        render();
+        updateFilesButton();
+        Renderer.thread();
+      });
+      input.click();
+    });
+    node.querySelector('[data-act="zip"]').addEventListener('click', () => Files.downloadAll(chat && chat.id));
+    render();
+  }
+
+  /* Manual run of a code block from an answer. */
+
+  /** Asks the user before a browser-limit job is sent to the server. */
+  function confirmExtended(reason, left) {
+    const quota = left === Infinity
+      ? 'Лимит снят кодом разблокировки.'
+      : 'Осталось сегодня: ' + left + ' из 10.';
+    return UI.confirm({
+      title: 'Нужен расширенный режим',
+      text: reason.charAt(0).toUpperCase() + reason.slice(1) + '. Выполнить этот код на сервере? До 60 секунд, 400 МБ памяти, любые pip-пакеты и файлы до 50 МБ. ' + quota,
+      confirmText: 'Да, выполнить',
+      cancelText: 'Прервать',
+    });
+  }
+
+  async function runCodeBlock(btn) {
+    if (state.manualRun) { UI.snackbar('Код уже выполняется'); return; }
+    const block = btn.closest('.codeblock');
+    const codeEl = block && block.querySelector('code');
+    if (!codeEl) return;
+    const lang = String(btn.getAttribute('data-run-code') || 'python').toLowerCase();
+    const code = codeEl.textContent || '';
+    if (!code.trim()) return;
+    const chat = Store.ensureChat();
+    state.manualRun = true;
+    btn.disabled = true;
+    btn.textContent = 'Выполняю…';
+    const part = {
+      id: uid(), type: 'tool', tool: /bash|sh|shell|zsh/.test(lang) ? 'run_shell' : 'run_python',
+      args: { code }, code, status: 'running', startedAt: Date.now(),
+      stdout: '', stderr: '', result: '', error: '', files: [], meta: '',
+    };
+    const msg = { id: uid(), role: 'assistant', content: '', parts: [part], model: currentModelId(), createdAt: Date.now() };
+    chat.messages.push(msg);
+    Renderer.thread();
+    let declined = false;
+    try {
+      if (part.tool === 'run_shell') {
+        if (Sandbox.Remote.state !== 'up') await Sandbox.Remote.probe(20000);
+        if (Sandbox.Remote.state !== 'up') throw new Error('Shell доступен только на серверной песочнице, а она сейчас недоступна.');
+        const data = await Sandbox.execTool('run_shell', { command: code }, { chatId: chat.id });
+        part.stdout = data.text || '';
+        part.status = 'done';
+      } else {
+        const files = await Files.forSandbox(chat.id);
+        const res = await Sandbox.runSmart(code, {
+          files,
+          onStatus: (phase, detail) => { part.meta = detail || phase; Renderer.thread(); },
+          confirmExtended,
+        });
+        await Files.syncFromSandbox(chat.id, res.files);
+        const saved = await Files.peek(chat.id);
+        declined = !!res.declined;
+        part.stdout = res.stdout || '';
+        part.stderr = res.stderr || '';
+        part.result = res.result || '';
+        part.error = res.error || '';
+        part.ms = res.ms || 0;
+        part.engine = res.engine || '';
+        part.note = res.note || '';
+        part.files = (res.files || []).filter((f) => f && f.name).map((f) => {
+          const hit = saved.find((x) => x.name === f.name);
+          return { name: f.name, size: f.size || (hit && hit.size) || 0 };
+        });
+        part.status = res.declined || res.ok !== false ? 'done' : 'error';
+      }
+    } catch (err) {
+      part.status = 'error';
+      part.error = String(err.message || err);
+    } finally {
+      state.manualRun = false;
+      if (btn.isConnected) { btn.disabled = false; btn.textContent = 'Выполнить'; }
+      Store.save(true);
+      Renderer.thread();
+      updateFilesButton();
+      UI.snackbar(declined ? 'Выполнение прервано' : part.status === 'error' ? 'Код завершился с ошибкой' : 'Код выполнен', { action: 'Файлы', onAction: openFiles });
+    }
   }
 
   /* ============================================================
@@ -1073,6 +1517,24 @@
           Renderer.sidebar();
           break;
         }
+        case 'open-files': openFiles(); break;
+        case 'toggle-step': {
+          const step = actionEl.closest('[data-step]');
+          if (!step) break;
+          const chat = Store.activeChat();
+          const sid = step.getAttribute('data-step');
+          if (chat) {
+            chat.messages.some((m) => (m.parts || []).some((p) => {
+              if (p.id !== sid) return false;
+              p.open = !step.classList.contains('is-open');
+              return true;
+            }));
+            Store.save();
+          }
+          step.classList.toggle('is-open');
+          break;
+        }
+        case 'download-file': downloadNamedFile(actionEl.getAttribute('data-file')); break;
         case 'attach': $('#fileInput').click(); break;
         case 'send': send(); break;
         case 'stop': stopGeneration(); break;
@@ -1124,8 +1586,10 @@
       selectChat(item.getAttribute('data-chat-id'));
     });
 
-    // code blocks copy (delegated)
+    // code blocks: copy and run (delegated)
     $('#thread').addEventListener('click', (e) => {
+      const runBtn = e.target.closest('.codeblock__run');
+      if (runBtn) { runCodeBlock(runBtn); return; }
       const copyBtn = e.target.closest('.codeblock__copy');
       if (!copyBtn) return;
       const code = copyBtn.closest('.codeblock').querySelector('code');
@@ -1196,7 +1660,7 @@
     });
 
     $('#fileInput').addEventListener('change', (e) => {
-      Array.from(e.target.files || []).forEach(addAttachment);
+      addFiles(e.target.files);
       e.target.value = '';
     });
 
@@ -1223,7 +1687,10 @@
       dragDepth = 0;
       dz.hidden = true;
       document.body.classList.remove('dragging');
-      Array.from(e.dataTransfer.files || []).filter((f) => f.type.startsWith('image/')).forEach(addAttachment);
+      Array.from(e.dataTransfer.files || []).forEach((f) => {
+        if (/^image\//.test(f.type)) addAttachment(f);
+        else addFiles([f]);
+      });
     });
 
     // scroll
@@ -1306,7 +1773,7 @@
     Renderer.all();
     resetComposer();
     UI.snackbar('Всё удалено');
-    if (CFG.requireKey && global.Onboarding && !settings().apiKey.trim()) setTimeout(() => global.Onboarding.show(), 320);
+    if (global.Onboarding && global.Providers && !Providers.hasKey()) setTimeout(() => global.Onboarding.show(), 320);
     else loadModels(true);
   }
 
@@ -1329,12 +1796,15 @@
     Renderer.sendButton();
     Renderer.composerMeta();
     setTimeout(() => { if (!isMobile()) ta.focus(); }, 120);
-    if (settings().apiKey.trim()) loadModels(false);
+    if (global.Providers && Providers.hasKey()) loadModels(false);
     else {
-      state.models = FALLBACK_MODELS.slice();
+      state.models = global.Providers ? Providers.cachedModels(settings().provider) : FALLBACK_MODELS.slice();
+      if (!state.models.length) state.models = FALLBACK_MODELS.slice();
       Renderer.header();
-      if (CFG.requireKey && global.Onboarding) setTimeout(() => global.Onboarding.show(), 220);
+      if (global.Onboarding) setTimeout(() => global.Onboarding.show(), 220);
     }
+    updateFilesButton();
+    if (global.Sandbox && settings().interpreter) Sandbox.warmup();
 
     if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
       navigator.serviceWorker.register('sw.js').catch(() => {});
@@ -1385,6 +1855,8 @@
     exportAll, importFile, hardReset, seedDemo, applyTheme, state, Renderer, sendText, send,
     exportActiveChat: () => exportChat(),
     toggleSidebar,
+    openFiles,
+    runBlock: runCodeBlock,
     refreshModels: (force) => loadModels(force),
   };
   global.App = App;

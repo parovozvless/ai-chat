@@ -2,13 +2,17 @@
 (function (global) {
   'use strict';
 
-  const KEY = 'groq-chat-state-v1';
+  const KEY = 'ai-chat-state-v2';
+  const LEGACY_KEY = 'groq-chat-state-v1';
+  const KEYS_SESSION = 'ai-chat-keys-session';
   const DEFAULT_MODEL = 'openai/gpt-oss-120b';
 
   const DEFAULT_SETTINGS = {
-    apiKey: '',
+    provider: 'groq',
+    keys: { groq: '', openrouter: '', google: '', cerebras: '', mistral: '' },
     persistKey: true,
     model: DEFAULT_MODEL,
+    modelByProvider: {},
     theme: 'system',            // system | light | dark
     seedColor: '#6750A4',
     temperature: 0.7,
@@ -22,7 +26,18 @@
     favorites: [],
     fontScale: 1,
     sidebarCollapsed: false,
-    baseUrl: 'https://api.groq.com/openai/v1',
+    baseUrl: '',
+
+    /* Code interpreter */
+    interpreter: true,
+    agentSteps: 6,
+    sandbox: 'auto',            // auto (browser first) | local | remote
+    remoteUrl: 'https://sandbox.interpretator.prod.page',
+    unlockCode: '',
+    unlockToken: '',
+    showSteps: true,
+    clientId: '',               // anonymous per-browser id for extended quota
+    extendedUsage: { date: '', count: 0 },
   };
 
   const uid = () => {
@@ -37,7 +52,7 @@
     _dirty: false,
 
     defaults() {
-      return { version: 1, settings: { ...DEFAULT_SETTINGS }, chats: [], activeChatId: null };
+      return { version: 2, settings: { ...DEFAULT_SETTINGS, keys: { ...DEFAULT_SETTINGS.keys }, modelByProvider: {} }, chats: [], activeChatId: null };
     },
 
     async init() {
@@ -54,20 +69,53 @@
       if (!loaded) {
         try { loaded = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) { loaded = null; }
       }
+      if (!loaded) {
+        try {
+          const legacy = JSON.parse(localStorage.getItem(LEGACY_KEY) || 'null');
+          if (legacy && legacy.settings) {
+            legacy.settings = this._migrateV1(legacy.settings);
+            loaded = legacy;
+          }
+        } catch (e) { /* ignore */ }
+      }
       const base = this.defaults();
       this.state = this._normalize(loaded, base);
-      if (!this.state.settings.apiKey) {
+      try {
+        const session = JSON.parse(sessionStorage.getItem(KEYS_SESSION) || 'null');
+        if (session) {
+          this.state.settings.keys = { ...this.state.settings.keys, ...session };
+          for (const id of Object.keys(session)) if (session[id] && !this.state.settings.keys[id]) this.state.settings.keys[id] = session[id];
+        }
+      } catch (e) { /* ignore */ }
+      if (!this.state.settings.keys.groq) {
         try {
           const sk = sessionStorage.getItem('groq-chat-session-key');
-          if (sk) this.state.settings.apiKey = sk;
+          if (sk) this.state.settings.keys.groq = sk;
         } catch (e) { /* ignore */ }
       }
       return this.state;
     },
 
+    /* Old builds stored a single apiKey (Groq). Fold it into the key map. */
+    _migrateV1(s) {
+      const out = { ...s };
+      if (out.apiKey) {
+        out.keys = { ...(out.keys || {}), groq: out.keys?.groq || out.apiKey };
+        delete out.apiKey;
+      }
+      if (out.baseUrl && !out.provider) out.provider = 'groq';
+      return out;
+    },
+
     _normalize(loaded, base) {
       const st = { ...base, ...(loaded || {}) };
       st.settings = { ...base.settings, ...((loaded && loaded.settings) || {}) };
+      st.settings.keys = { ...base.settings.keys, ...((loaded && loaded.settings && loaded.settings.keys) || {}) };
+      st.settings.modelByProvider = { ...((loaded && loaded.settings && loaded.settings.modelByProvider) || {}) };
+      if (!st.settings.clientId) st.settings.clientId = uid();
+      if (!st.settings.extendedUsage || typeof st.settings.extendedUsage !== 'object') {
+        st.settings.extendedUsage = { date: '', count: 0 };
+      }
       if (!Array.isArray(st.chats)) st.chats = [];
       st.chats = st.chats.filter((c) => c && c.id).map((c) => ({
         id: c.id,
@@ -84,10 +132,11 @@
     _openIDB() {
       if (!global.indexedDB) return Promise.reject(new Error('no idb'));
       return new Promise((resolve, reject) => {
-        const req = indexedDB.open('groq-chat', 1);
+        const req = indexedDB.open('groq-chat', 2);
         req.onupgradeneeded = () => {
           const db = req.result;
           if (!db.objectStoreNames.contains('kv')) db.createObjectStore('kv');
+          if (!db.objectStoreNames.contains('files')) db.createObjectStore('files');
         };
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => reject(req.error);
@@ -121,8 +170,15 @@
         this._saveTimer = null;
         if (!this.state) return;
         const payload = JSON.parse(JSON.stringify(this.state));
-        if (payload.settings && payload.settings.persistKey === false) {
-          payload.settings.apiKey = '';
+        if (payload.settings) {
+          const keys = payload.settings.keys || {};
+          if (payload.settings.persistKey === false) {
+            payload.settings.keys = {};
+            try { sessionStorage.setItem(KEYS_SESSION, JSON.stringify(keys)); } catch (e) { /* ignore */ }
+          } else {
+            try { sessionStorage.removeItem(KEYS_SESSION); } catch (e) { /* ignore */ }
+          }
+          delete payload.settings.apiKey;
         }
         let ok = false;
         try {
@@ -209,17 +265,22 @@
     },
 
     clearAll() {
+      const keys = { ...this.state.settings.keys };
+      const clientId = this.state.settings.clientId;
+      const extendedUsage = { ...(this.state.settings.extendedUsage || {}) };
       this.state = this.defaults();
-      this.state.settings.apiKey = this.state.settings.apiKey || DEFAULT_SETTINGS.apiKey;
+      this.state.settings.keys = keys;
+      this.state.settings.clientId = clientId || this.state.settings.clientId;
+      this.state.settings.extendedUsage = extendedUsage;
       this.save(true);
     },
 
     exportAll() {
       return {
-        app: 'groq-chat',
-        version: 1,
+        app: 'ai-chat',
+        version: 2,
         exportedAt: new Date().toISOString(),
-        settings: { ...this.state.settings, apiKey: '' },
+        settings: { ...this.state.settings, keys: {}, unlockCode: '', unlockToken: '', clientId: '', extendedUsage: null },
         chats: this.state.chats,
       };
     },
@@ -228,8 +289,12 @@
       if (!data || !Array.isArray(data.chats)) throw new Error('Неверный формат файла');
       const settings = { ...this.state.settings };
       if (data.settings && typeof data.settings === 'object') {
-        const keepKey = settings.apiKey;
-        Object.assign(settings, data.settings, { apiKey: keepKey });
+        const keys = { ...settings.keys };
+        const clientId = settings.clientId;
+        const extendedUsage = settings.extendedUsage;
+        Object.assign(settings, data.settings, {
+          keys, clientId, extendedUsage, unlockCode: '', unlockToken: '',
+        });
       }
       const chats = data.chats.filter((c) => c && c.id).map((c) => ({
         id: c.id || uid(),
@@ -246,6 +311,71 @@
       this.state.settings = settings;
       this.save(true);
       return chats.length;
+    },
+
+    /* ---- sandbox files (per chat) ---- */
+    _fileStore() {
+      if (!this._db) throw new Error('no idb');
+      if (!this._db.objectStoreNames.contains('files')) {
+        this._db.close();
+        this._db = null;
+        throw new Error('no files store');
+      }
+      return this._db;
+    },
+
+    async putFile(chatId, file) {
+      if (!global.indexedDB || location.protocol === 'file:') return false;
+      try {
+        if (!this._db) this._db = await this._openIDB();
+        return await new Promise((resolve, reject) => {
+          const tx = this._db.transaction('files', 'readwrite');
+          tx.objectStore('files').put({
+            id: file.name,
+            chatId,
+            name: file.name,
+            mime: file.mime || 'application/octet-stream',
+            size: file.size || (file.bytes ? file.bytes.byteLength : 0),
+            bytes: file.bytes || null,
+            createdAt: file.createdAt || Date.now(),
+            source: file.source || 'run',
+          }, chatId + '::' + file.name);
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => reject(tx.error);
+        });
+      } catch (e) { return false; }
+    },
+
+    async listFiles(chatId) {
+      if (!global.indexedDB || location.protocol === 'file:') return [];
+      try {
+        if (!this._db) this._db = await this._openIDB();
+        if (!this._db.objectStoreNames.contains('files')) return [];
+        return await new Promise((resolve, reject) => {
+          const tx = this._db.transaction('files', 'readonly');
+          const req = tx.objectStore('files').getAll();
+          req.onsuccess = () => resolve((req.result || []).filter((f) => f.chatId === chatId));
+          req.onerror = () => reject(req.error);
+        });
+      } catch (e) { return []; }
+    },
+
+    async deleteFile(chatId, name) {
+      if (!global.indexedDB || location.protocol === 'file:') return false;
+      try {
+        if (!this._db) this._db = await this._openIDB();
+        return await new Promise((resolve, reject) => {
+          const tx = this._db.transaction('files', 'readwrite');
+          tx.objectStore('files').delete(chatId + '::' + name);
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => reject(tx.error);
+        });
+      } catch (e) { return false; }
+    },
+
+    async clearFiles(chatId) {
+      const files = await this.listFiles(chatId);
+      await Promise.all(files.map((f) => this.deleteFile(chatId, f.name)));
     },
   };
 

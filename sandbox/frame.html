@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://cdn.jsdelivr.net 'unsafe-inline' 'wasm-unsafe-eval'; connect-src https://cdn.jsdelivr.net https://pypi.org https://files.pythonhosted.org; style-src 'unsafe-inline'; img-src data: blob:;">
+<title>Python sandbox</title>
+</head>
+<body>
+<script src="https://cdn.jsdelivr.net/pyodide/v0.29.5/full/pyodide.js"></script>
+<script>
+/* Isolated Python runtime. Loaded in an iframe without allow-same-origin, so
+   this document has an opaque origin and cannot read the app's storage. */
+(function () {
+  'use strict';
+
+  var DATA = '/mnt/data';
+  var pyodide = null;
+  var ready = false;
+  var queues = Promise.resolve();
+
+  function post(msg, extra) {
+    try { parent.postMessage(msg, '*', extra || []); } catch (e) { /* ignore */ }
+  }
+
+  function status(phase, detail) { post({ type: 'status', phase: phase, detail: detail || '' }); }
+
+  async function boot() {
+    status('boot', 'Загружаю Python');
+    var indexURL = 'https://cdn.jsdelivr.net/pyodide/v0.29.5/full/';
+    pyodide = await loadPyodide({ indexURL: indexURL });
+    await pyodide.loadPackage('micropip');
+    await pyodide.runPythonAsync(
+      'import sys, os\n' +
+      'os.makedirs("' + DATA + '", exist_ok=True)\n' +
+      'os.chdir("' + DATA + '")\n' +
+      'sys.path.insert(0, "' + DATA + '")\n'
+    );
+    pyodide.setStdout({ batched: function (s) { out.stdout.push(s); } });
+    pyodide.setStderr({ batched: function (s) { out.stderr.push(s); } });
+    ready = true;
+    status('ready');
+    post({ type: 'ready' });
+  }
+
+  var out = { stdout: [], stderr: [] };
+
+  function b64(u8) {
+    var s = '';
+    var chunk = 0x8000;
+    for (var i = 0; i < u8.length; i += chunk) {
+      s += String.fromCharCode.apply(null, u8.subarray(i, i + chunk));
+    }
+    return btoa(s);
+  }
+
+  async function collectFiles() {
+    var py = [
+      'import os, json',
+      'def _walk(root):',
+      '    found = []',
+      '    for dirpath, dirnames, filenames in os.walk(root):',
+      '        dirnames[:] = [d for d in dirnames if not d.startswith(".") and d != "__pycache__"]',
+      '        for name in filenames:',
+      '            if name.startswith("."): continue',
+      '            path = os.path.join(dirpath, name)',
+      '            rel = os.path.relpath(path, root)',
+      '            try:',
+      '                size = os.path.getsize(path)',
+      '            except OSError:',
+      '                continue',
+      '            found.append((rel, path, size))',
+      '    return found',
+      '_files = _walk("' + DATA + '")',
+      'json.dumps([{"name": f[0], "size": f[2]} for f in _files])',
+    ].join('\n');
+    var json = await pyodide.runPythonAsync(py);
+    var meta = JSON.parse(json || '[]');
+    var files = [];
+    var total = 0;
+    for (var i = 0; i < meta.length; i++) {
+      if (files.length >= 60 || total > 24 * 1024 * 1024) break;
+      var item = meta[i];
+      if (item.size > 8 * 1024 * 1024) {
+        files.push({ name: item.name, size: item.size, skipped: true });
+        continue;
+      }
+      var u8 = pyodide.FS.readFile(DATA + '/' + item.name);
+      total += u8.length;
+      files.push({ name: item.name, size: u8.length, bytes: u8 });
+    }
+    return files;
+  }
+
+  async function captureFigures() {
+    try {
+      await pyodide.runPythonAsync([
+        'import sys, os',
+        '_plt = sys.modules.get("matplotlib.pyplot")',
+        'if _plt is not None:',
+        '    _nums = list(_plt.get_fignums())',
+        '    for _i, _n in enumerate(_nums, 1):',
+        '        _fig = _plt.figure(_n)',
+        '        _fig.savefig(os.path.join("' + DATA + '", "figure-%d.png" % _i), dpi=110, bbox_inches="tight")',
+        '        _plt.close(_fig)',
+      ].join('\n'));
+    } catch (e) { /* matplotlib not used or failed: not fatal */ }
+  }
+
+  async function writeFiles(files) {
+    for (var i = 0; i < (files || []).length; i++) {
+      var f = files[i];
+      if (!f || !f.name || !f.bytes) continue;
+      var clean = String(f.name).replace(/^\/+/, '').replace(/\.\.(\/|\\|$)/g, '');
+      var slash = clean.lastIndexOf('/');
+      if (slash > 0) {
+        var dir = DATA + '/' + clean.slice(0, slash);
+        try { pyodide.FS.mkdirTree(dir); } catch (e) { /* exists */ }
+      }
+      pyodide.FS.writeFile(DATA + '/' + clean, new Uint8Array(f.bytes));
+    }
+  }
+
+  var PACKAGE_ALIASES = {
+    PIL: 'pillow',
+    docx: 'python-docx',
+    pptx: 'python-pptx',
+    fitz: 'pymupdf',
+    pymupdf: 'pymupdf',
+    yaml: 'pyyaml',
+    dateutil: 'python-dateutil',
+    bs4: 'beautifulsoup4',
+    skimage: 'scikit-image',
+    sklearn: 'scikit-learn',
+    jwt: 'pyjwt',
+    Crypto: 'pycryptodome',
+    OpenSSL: 'pyopenssl'
+  };
+
+  async function installMissing(err) {
+    var m = /No module named '([A-Za-z0-9_.]+)'/.exec(String(err && err.message || err));
+    if (!m) return false;
+    var name = m[1].split('.')[0];
+    if (!/^[A-Za-z0-9_]+$/.test(name) || name.length > 60) return false;
+    var pkg = PACKAGE_ALIASES[name] || name;
+    try {
+      status('install', pkg);
+      var micropip = pyodide.pyimport('micropip');
+      await micropip.install(pkg);
+      out.stdout.length = 0;
+      out.stderr.length = 0;
+      return true;
+    } catch (e) {
+      status('install-failed', pkg);
+      return false;
+    }
+  }
+
+  async function exec(msg) {
+    out = { stdout: [], stderr: [] };
+    var started = performance.now();
+    var ok = true;
+    var result = '';
+    var error = '';
+
+    try {
+      await writeFiles(msg.files);
+      if (!msg.quiet) status('run', '');
+      try {
+        await pyodide.loadPackagesFromImports(msg.code || '');
+        out.stdout.length = 0;
+        out.stderr.length = 0;
+      } catch (e) { /* unknown imports are handled below */ }
+
+      var run = async function (src) {
+        var value = await pyodide.runPythonAsync(src);
+        if (value !== undefined && value !== null) {
+          try { return String(value).slice(0, 4000); } catch (e) { return ''; }
+        }
+        return '';
+      };
+
+      // Pyodide has no GUI backend: plt.show() would raise even though we save
+      // figures automatically. Make it a no-op when the code uses matplotlib.
+      var source = msg.code || '';
+      if (/matplotlib/.test(source) && !/_plt\.show\s*=/.test(source)) {
+        source =
+          'try:\n' +
+          '    import matplotlib.pyplot as _plt\n' +
+          '    _plt.show = lambda *a, **k: None\n' +
+          'except Exception:\n' +
+          '    pass\n' +
+          source;
+      }
+
+      try {
+        result = await run(source);
+      } catch (err) {
+        var installed = await installMissing(err);
+        if (!installed) throw err;
+        result = await run(source);
+      }
+    } catch (err) {
+      ok = false;
+      error = String((err && err.message) || err).slice(0, 4000);
+    }
+
+    await captureFigures();
+
+    var files = [];
+    try { files = await collectFiles(); } catch (e) { /* ignore */ }
+
+    post({
+      type: 'result',
+      id: msg.id,
+      ok: ok,
+      stdout: out.stdout.join(''),
+      stderr: out.stderr.join(''),
+      result: result,
+      error: error,
+      files: files,
+      ms: Math.round(performance.now() - started),
+    });
+  }
+
+  window.addEventListener('message', function (event) {
+    var msg = event.data || {};
+    if (msg.type === 'ping') { if (ready) post({ type: 'pong', id: msg.id }); return; }
+    if (msg.type === 'exec') {
+      // Serialise runs: one Python at a time, in arrival order.
+      queues = queues.then(function () {
+        if (!ready) return post({ type: 'result', id: msg.id, ok: false, error: 'Python ещё загружается', files: [] });
+        return exec(msg);
+      }).catch(function (e) {
+        post({ type: 'result', id: msg.id, ok: false, error: String(e && e.message || e), files: [] });
+      });
+      return;
+    }
+    if (msg.type === 'reset') { location.reload(); return; }
+  });
+
+  boot().catch(function (e) {
+    status('error', String(e && e.message || e));
+    post({ type: 'fatal', error: String(e && e.message || e) });
+  });
+})();
+</script>
+</body>
+</html>

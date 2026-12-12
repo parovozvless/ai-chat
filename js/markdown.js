@@ -954,8 +954,11 @@
     var lang = (fence.info || '').trim().split(/\s+/)[0] || '';
     var normLang = lang.toLowerCase().replace(/[^a-z0-9_+#.\-]/g, '');
     var codeHtml = highlight(code, lang);
+    var runnable = /^(python|py|python3|bash|sh|shell|zsh)$/i.test(lang);
     var head = '<div class="codeblock__head"><span class="codeblock__lang">' + escapeHtml(lang || 'text') +
-      '</span><button class="codeblock__copy" type="button" aria-label="Copy code">Copy</button></div>';
+      '</span><span class="codeblock__tools">' +
+      (runnable ? '<button class="codeblock__run" type="button" data-run-code="' + escapeHtml(lang.toLowerCase()) + '" aria-label="Выполнить код">Выполнить</button>' : '') +
+      '<button class="codeblock__copy" type="button" aria-label="Copy code">Copy</button></span></div>';
     var html = '<div class="codeblock">' + head + '<pre><code' +
       (normLang ? ' class="language-' + normLang + '"' : '') + '>' + codeHtml + '</code></pre></div>';
     return { html: html, next: end < 0 ? n : end + 1 };

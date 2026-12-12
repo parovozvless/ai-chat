@@ -1,7 +1,7 @@
 {
   "name": "AI Chat",
   "short_name": "AI Chat",
-  "description": "Чат с нейросетью: Material You, стриминг, история в браузере",
+  "description": "Чат с бесплатными нейросетями и интерпретатор кода: файлы, графики, xlsx",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",

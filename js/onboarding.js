@@ -1,14 +1,15 @@
-/* First-run onboarding for the public build: the visitor brings their own Groq key. */
+/* First-run onboarding: the visitor brings a free key from one of the supported
+   providers. Nothing is proxied through this site. */
 (function (global) {
   'use strict';
 
-  const SESSION_KEY = 'groq-chat-session-key';
   const cfg = global.APP_CONFIG || {};
   const ic = (name, size) => global.Icons.render(name, size);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   let node = null;
   let busy = false;
+  let providerId = 'groq';
 
   function el(html) {
     const t = document.createElement('template');
@@ -16,15 +17,16 @@
     return t.content.firstElementChild;
   }
 
-  function reason(phrase) {
-    return phrase;
+  function providers() {
+    return global.Providers ? Providers.all() : [];
   }
 
   function show() {
     if (node) return;
     const st = global.Store && Store.state;
     if (!st) return;
-    if ((st.settings.apiKey || '').trim()) return;
+    if (global.Providers && Providers.hasKey()) return;
+    providerId = st.settings.provider || 'groq';
 
     node = el(`
       <div class="onboarding" role="dialog" aria-modal="true" aria-labelledby="onbTitle">
@@ -38,16 +40,14 @@
           </div>
 
           <h1 id="onbTitle">Подключим нейросеть</h1>
-          <p class="onboarding__lead">Нужен бесплатный API-ключ Groq. Это займёт около минуты — ключ останется только в вашем браузере.</p>
+          <p class="onboarding__lead">Выберите сервис с бесплатным тарифом и вставьте свой ключ. Ключ остаётся в этом браузере, запросы идут напрямую в API.</p>
 
-          <ol class="onboarding__steps">
-            <li><span>Откройте <a href="https://console.groq.com/keys" target="_blank" rel="noopener noreferrer">console.groq.com/keys</a></span></li>
-            <li><span>Войдите через <b>Google</b> — кнопка «Continue with Google». Подойдёт и GitHub, и обычная почта.</span></li>
-            <li><span>Нажмите <b>Create API Key</b>, назовите как удобно и скопируйте ключ — он начинается с <code>gsk_</code>.</span></li>
-          </ol>
+          <div class="onb-providers" id="onbProviders"></div>
+
+          <div class="onb-steps" id="onbSteps"></div>
 
           <div class="onboarding__field">
-            <label class="onboarding__field-label" for="onbKey">Ключ API</label>
+            <label class="onboarding__field-label" for="onbKey" id="onbKeyLabel">Ключ API</label>
             <div class="onboarding__keyrow">
               <input class="input" id="onbKey" type="password" placeholder="gsk_..." autocomplete="off" spellcheck="false" aria-describedby="onbStatus">
               <button class="icon-btn" id="onbEye" type="button" aria-label="Показать ключ">${ic('globe', 18)}</button>
@@ -67,7 +67,7 @@
           </div>
           <div class="onboarding__status" id="onbStatus" aria-live="polite"></div>
 
-          <div class="onboarding__note">Ключ не попадает на сервер этого сайта: браузер отправляет запросы напрямую к API. Отозвать ключ можно в любой момент в консоли Groq.</div>
+          <div class="onboarding__note">Встроенный интерпретатор работает без ключа: модель сможет писать код и создавать файлы. Ключ нужен только для самих ответов.</div>
           <button class="onboarding__skip" id="onbSkip" type="button">Осмотреть интерфейс без ключа</button>
         </div>
       </div>`);
@@ -81,8 +81,37 @@
     const status = node.querySelector('#onbStatus');
     const go = node.querySelector('#onbGo');
     const remember = node.querySelector('#onbRemember');
+    const provHost = node.querySelector('#onbProviders');
+    const stepsHost = node.querySelector('#onbSteps');
 
+    function renderProvider() {
+      const list = providers();
+      provHost.innerHTML = list.map((p) => `<button class="onb-provider ${p.id === providerId ? 'is-selected' : ''}" type="button" data-onb-provider="${esc(p.id)}">
+        <span class="onb-provider__name">${esc(p.name)}</span>
+        <span class="onb-provider__desc">${esc(p.blurb || '')}</span>
+      </button>`).join('');
+      const p = global.Providers ? Providers.get(providerId) : null;
+      if (!p) return;
+      input.placeholder = (p.keyPrefix || '') + '…';
+      node.querySelector('#onbKeyLabel').textContent = 'Ключ ' + p.name;
+      stepsHost.innerHTML = `<ol class="onboarding__steps">
+        <li><span>Откройте <a href="${esc(p.keyUrl)}" target="_blank" rel="noopener noreferrer">${esc(p.keyUrl.replace(/^https?:\/\//, ''))}</a></span></li>
+        <li><span>${esc(p.keyHint || 'Создайте ключ в консоли сервиса.')}</span></li>
+        <li><span>Скопируйте ключ и вставьте его ниже${p.keyPrefix ? ` — он начинается с <code>${esc(p.keyPrefix)}</code>` : ''}.</span></li>
+      </ol>`;
+    }
+
+    renderProvider();
     setTimeout(() => input.focus({ preventScroll: true }), 120);
+
+    provHost.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-onb-provider]');
+      if (!b) return;
+      providerId = b.getAttribute('data-onb-provider');
+      input.value = (Store.state.settings.keys && Store.state.settings.keys[providerId]) || '';
+      renderProvider();
+      input.focus();
+    });
 
     node.querySelector('#onbEye').addEventListener('click', () => {
       input.type = input.type === 'password' ? 'text' : 'password';
@@ -114,36 +143,35 @@
     async function connect() {
       if (busy) return;
       const key = input.value.trim();
-      if (!key) { setError('Вставьте ключ — он начинается с gsk_'); return; }
-      if (key.length < 20) { setError('Ключ выглядит слишком коротким. Скопируйте его целиком.'); return; }
+      const p = Providers.get(providerId);
+      if (!key) { setError('Вставьте ключ от ' + p.name); return; }
+      if (key.length < 16) { setError('Ключ выглядит слишком коротким. Скопируйте его целиком.'); return; }
       setError('');
       setBusy(true);
       status.textContent = 'Проверяем ключ…';
       status.classList.remove('is-ok');
       try {
-        const res = await fetch('https://api.groq.com/openai/v1/models', {
-          headers: { Authorization: 'Bearer ' + key },
-        });
-        if (res.status === 401) throw new Error('Ключ не подошёл. Проверьте, что скопировали его целиком.');
-        if (res.status === 403) throw new Error('Доступ к API закрыт для этого ключа.');
-        if (!res.ok) throw new Error('API ответил ошибкой ' + res.status + '. Попробуйте ещё раз.');
-        const data = await res.json();
-        const count = (data.data || []).length;
         const useRemember = remember.getAttribute('aria-checked') === 'true';
-
-        Store.state.settings.apiKey = key;
+        Store.state.settings.provider = providerId;
+        if (!Store.state.settings.keys) Store.state.settings.keys = {};
+        Store.state.settings.keys[providerId] = key;
         Store.state.settings.persistKey = useRemember;
-        try {
-          if (useRemember) sessionStorage.removeItem(SESSION_KEY);
-          else sessionStorage.setItem(SESSION_KEY, key);
-        } catch (e) { /* ignore */ }
         Store.save(true);
 
-        status.textContent = 'Готово · ключ работает, моделей: ' + count;
+        const models = await Providers.listModels(providerId, true);
+        const pick = models.find((m) => m.tools) || models[0];
+        if (pick) {
+          Store.state.settings.model = pick.id;
+          Store.state.settings.modelByProvider = { ...(Store.state.settings.modelByProvider || {}), [providerId]: pick.id };
+        }
+        Store.save(true);
+
+        status.textContent = 'Готово · ключ работает, моделей: ' + models.length;
         status.classList.add('is-ok');
         setTimeout(() => {
           hide();
           if (global.App) {
+            App.applySettings({});
             App.loadModels(true);
             App.Renderer.header();
             const ta = document.querySelector('#input');
@@ -153,7 +181,6 @@
       } catch (err) {
         setBusy(false);
         setError(err && err.message ? err.message : 'Не удалось проверить ключ');
-        status.textContent = err && err.message ? err.message : 'Не удалось проверить ключ';
       }
     }
 

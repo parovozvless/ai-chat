@@ -1,0 +1,237 @@
+/* Multi-step agent: the model may run code and keep working with the results. */
+(function (global) {
+  'use strict';
+
+  const settings = () => global.Store.state.settings;
+
+  const INTERPRETER_PROMPT = [
+    'Ты — агент с интерпретатором Python и рабочей папкой /mnt/data.',
+    'Твоя цель — выполнить задачу и отдать готовый результат, а не объяснить, как её решать.',
+    '',
+    'Порядок работы:',
+    '1. Определи, какой результат нужен: текст, таблица, документ, картинка или архив.',
+    '2. Сразу вызывай run_python. Не спрашивай разрешения на запуск кода.',
+    '3. Создавай файлы по относительным именам: report.xlsx, data.csv, chart.png. Такой код работает и в браузере, и на сервере.',
+    '4. Проверь результат: посмотри stdout, вызови list_files, при сомнении — read_file. Файл должен открываться и содержать данные.',
+    '5. Если код упал — прочитай traceback и исправь причину. Не повторяй одну и ту же ошибку больше двух раз.',
+    '6. В финальном ответе кратко скажи: что сделал, какие файлы получились, главные цифры или выводы. Не пересказывай код.',
+    '',
+    'Файлы и библиотеки:',
+    '- Есть pandas, numpy, matplotlib, openpyxl, python-docx, pymupdf (fitz), zipfile.',
+    '- CSV/XLSX — pandas и openpyxl; DOCX — python-docx; PDF — pymupdf; PNG — matplotlib; ZIP — zipfile.',
+    '- Для графиков вызывай plt.savefig("chart.png", dpi=150, bbox_inches="tight"); plt.show() не нужен.',
+    '- Чистый Python-пакет можно доустановить: import micropip; await micropip.install("pypdf").',
+    '- В браузере нет системных пакетов и сети; fpdf2 в браузере не работает. Сервер доступен только после подтверждения пользователя.',
+    '',
+    'Ограничения:',
+    '- Не выдумывай результаты: если код не выполнился, честно скажи об этом.',
+    '- Не создавай пустые файлы-заглушки: файл должен содержать результат.',
+    '- Если для ответа достаточно текста, отвечай текстом без кода.',
+    '- Если браузерная песочница не справилась, пользователю предложат расширенный режим; не пытайся обойти ограничение самостоятельно.',
+    '',
+    'Пример:',
+    'Пользователь: «Сделай xlsx с тремя случайными числами».',
+    'Ты вызываешь run_python с кодом, который пишет numbers.xlsx.',
+    'В ответе на «Файлы: numbers.xlsx» пишешь: «Готово: numbers.xlsx, три строки со случайными числами».',
+  ].join('\n');
+
+  function uid() {
+    return (global.crypto && crypto.randomUUID) ? crypto.randomUUID() : 'p-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  }
+
+  const Agent = {
+    INTERPRETER_PROMPT,
+
+    systemPrompt(base) {
+      const s = String(base || '').trim();
+      return (s ? s + '\n\n' : '') + INTERPRETER_PROMPT;
+    },
+
+    /**
+     * Runs one assistant turn, possibly with tool calls.
+     * hooks: onPart(part), onPartUpdate(part), onDelta(part, text), onReasoning(text)
+     */
+    async run(opts) {
+      const o = opts || {};
+      const chat = o.chat;
+      const modelInfo = o.modelInfo || {};
+      const maxSteps = Math.max(1, Math.min(12, o.maxSteps || settings().agentSteps || 6));
+      const tools = o.tools || [];
+      const parts = [];
+      let usage = null;
+      let reasoning = '';
+      let aborted = false;
+      let steps = 0;
+      let contextDropped = 0;
+
+      const messages = global.API.buildMessages(o.history || [], o.systemPrompt, {
+        modelInfo,
+        maxTokens: settings().maxTokens,
+      });
+      if (messages.trimmed) contextDropped = messages.trimmed;
+      const startedAt = performance.now();
+      let declined = false;
+
+      const addText = (text, force) => {
+        if (!text && !force) return null;
+        const last = parts[parts.length - 1];
+        if (last && last.type === 'text' && !last.done) return last;
+        const part = { id: uid(), type: 'text', text: '' };
+        parts.push(part);
+        if (o.onPart) o.onPart(part);
+        return part;
+      };
+      const endText = () => {
+        const last = parts[parts.length - 1];
+        if (last && last.type === 'text') last.done = true;
+      };
+
+      for (let step = 0; step < maxSteps; step++) {
+        if (o.signal && o.signal.aborted) { aborted = true; break; }
+        const part = addText('', true);
+        const res = await global.API.chat({
+          model: o.model,
+          messages,
+          signal: o.signal,
+          tools,
+          stream: settings().streaming !== false,
+          temperature: o.temperature,
+          maxTokens: o.maxTokens,
+          onDelta: (d) => {
+            part.text += d;
+            if (o.onDelta) o.onDelta(part, d);
+          },
+          onReasoning: (d) => {
+            reasoning += d;
+            if (o.onReasoning) o.onReasoning(reasoning);
+          },
+          onUsage: (u) => { usage = u; },
+        });
+
+        if (res.aborted) { aborted = true; break; }
+        if (res.usage) usage = res.usage;
+        if (res.reasoning && !reasoning) reasoning = res.reasoning;
+        if (res.content && !part.text) {
+          part.text = res.content;
+          if (o.onDelta) o.onDelta(part, res.content);
+        }
+        endText();
+
+        const calls = res.toolCalls && res.toolCalls.length ? res.toolCalls : null;
+        if (!calls) break;
+
+        steps++;
+        messages.push({
+          role: 'assistant',
+          content: res.content || '',
+          tool_calls: calls.map((tc) => ({ id: tc.id, type: 'function', function: { name: tc.function.name, arguments: tc.function.arguments || '{}' } })),
+        });
+
+        for (const call of calls) {
+          let args = {};
+          try { args = JSON.parse(call.function.arguments || '{}'); } catch (e) { args = {}; }
+          const stepPart = {
+            id: uid(),
+            type: 'tool',
+            tool: call.function.name,
+            args,
+            code: args.code || args.command || '',
+            status: 'running',
+            startedAt: Date.now(),
+            stdout: '',
+            stderr: '',
+            result: '',
+            error: '',
+            files: [],
+            meta: '',
+          };
+          parts.push(stepPart);
+          if (o.onPart) o.onPart(stepPart);
+
+          let toolText = '';
+          let toolOut = null;
+          try {
+            toolOut = await global.Sandbox.execTool(call.function.name, args, {
+              chatId: chat && chat.id,
+              confirmExtended: o.confirmExtended,
+              onStatus: (phase, detail) => {
+                stepPart.meta = detail || phase;
+                if (o.onPartUpdate) o.onPartUpdate(stepPart);
+              },
+            });
+            toolText = toolOut.text || '';
+            const r = toolOut.result || {};
+            const files = await global.Files.peek(chat && chat.id);
+            stepPart.stdout = r.stdout || '';
+            stepPart.stderr = r.stderr || '';
+            stepPart.result = r.result || '';
+            stepPart.error = r.error || '';
+            stepPart.ms = r.ms || 0;
+            stepPart.engine = r.engine || '';
+            stepPart.note = r.note || '';
+            stepPart.files = (r.files || []).filter((f) => f && f.name).map((f) => {
+              const hit = files.find((x) => x.name === f.name);
+              return { name: f.name, size: f.size || (hit && hit.size) || 0, mime: hit ? hit.mime : '' };
+            });
+            stepPart.status = r.declined ? 'stopped' : (r.ok === false) ? 'error' : 'done';
+            if (r.ok === false && !r.declined) stepPart.error = r.error || 'код завершился с ошибкой';
+          } catch (err) {
+            toolText = 'Инструмент упал: ' + String(err && err.message || err);
+            stepPart.status = 'error';
+            stepPart.error = String(err && err.message || err);
+          }
+          if (o.onPartUpdate) o.onPartUpdate(stepPart);
+
+          if (toolOut && toolOut.declined) {
+            const note = {
+              id: uid(),
+              type: 'text',
+              text: '\n\n_Остановился: расширенный режим не нужен или отклонён. Если задача всё же важна — включите расширенный режим в настройках или повторите запрос._',
+              done: true,
+            };
+            parts.push(note);
+            if (o.onPart) o.onPart(note);
+            declined = true;
+            break;
+          }
+
+          messages.push({ role: 'tool', tool_call_id: call.id, content: toolText || '(пусто)' });
+
+          // Keep the request inside the window even after big tool outputs.
+          if (global.Providers) {
+            const total = Providers.estimateMessages(messages);
+            const budget = Math.max(2000, Math.floor((modelInfo.context || 131072) * 0.72) - (settings().maxTokens || 4096));
+            while (total > budget && messages.length > 3) {
+              const idx = messages[0].role === 'system' ? 1 : 0;
+              messages.splice(idx, 1);
+              contextDropped++;
+            }
+          }
+        }
+        if (declined) break;
+      }
+
+      if (steps >= maxSteps) {
+        const last = parts[parts.length - 1];
+        if (last && last.type === 'tool') {
+          const note = { id: uid(), type: 'text', text: '\n\n_Достигнут лимит шагов агента — останавливаюсь. Уточните задачу или поднимите лимит в настройках._', done: true };
+          parts.push(note);
+          if (o.onPart) o.onPart(note);
+        }
+      }
+
+      return {
+        parts: parts.filter((p) => p.type !== 'text' || p.text),
+        content: parts.filter((p) => p.type === 'text').map((p) => p.text).join('\n\n').trim(),
+        reasoning,
+        usage,
+        aborted,
+        steps,
+        contextDropped,
+        elapsed: performance.now() - startedAt,
+      };
+    },
+  };
+
+  global.Agent = Agent;
+})(typeof globalThis !== 'undefined' ? globalThis : this);

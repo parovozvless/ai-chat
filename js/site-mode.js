@@ -9,24 +9,31 @@
     provider: 'ИИ',
     requireKey: true,
     about: 'чат с нейросетью в стиле Material You',
-    aboutText: 'Быстрый чат с современными моделями: GPT-OSS, Qwen, Llama. Ключ хранится только в вашем браузере, запросы идут напрямую к API.'
+    aboutText: 'Чат с бесплатными моделями и интерпретатором кода: считает, строит графики и делает файлы — xlsx, csv, pdf, docx, png. Ключ хранится только в вашем браузере, запросы идут напрямую к API.'
   };
 
   function hasSavedKey() {
     try {
-      var raw = localStorage.getItem('groq-chat-state-v1');
+      var raw = localStorage.getItem('ai-chat-state-v2');
       if (raw) {
         var st = JSON.parse(raw);
-        if (st && st.settings && st.settings.apiKey) return true;
+        if (st && st.settings && st.settings.keys) {
+          return Object.keys(st.settings.keys).some(function (k) { return !!st.settings.keys[k]; });
+        }
       }
-      return !!sessionStorage.getItem('groq-chat-session-key');
+      raw = localStorage.getItem('groq-chat-state-v1');
+      if (raw) {
+        var old = JSON.parse(raw);
+        if (old && old.settings && old.settings.apiKey) return true;
+      }
+      return !!sessionStorage.getItem('ai-chat-keys-session') || !!sessionStorage.getItem('groq-chat-session-key');
     } catch (e) {
       return false;
     }
   }
 
   document.addEventListener('DOMContentLoaded', function () {
-    document.title = 'AI Chat';
+    document.title = 'AI Chat — нейросеть и интерпретатор кода';
     var brand = document.querySelector('.brand-name');
     if (brand) brand.textContent = 'AI Chat';
     var sub = document.getElementById('brandSub');
