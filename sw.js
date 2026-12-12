@@ -1,5 +1,5 @@
 /* Offline app shell. API calls and other origins always go to the network. */
-const CACHE = 'ai-chat-shell-v8';
+const CACHE = 'ai-chat-shell-v9';
 const SHELL = [
   './',
   './index.html',
@@ -60,7 +60,24 @@ self.addEventListener('fetch', (e) => {
     return;
   }
 
-  // Static assets: serve from cache immediately, refresh in the background.
+  // Scripts and styles: fresh copy first so a deploy never mixes old JS with
+  // new HTML. Cached copy is the offline fallback.
+  const isAsset = e.request.destination === 'script' || e.request.destination === 'style'
+    || /\.(?:js|css)$/i.test(url.pathname);
+  if (isAsset) {
+    e.respondWith(
+      fetch(e.request).then((res) => {
+        if (res.ok) {
+          const copy = res.clone();
+          caches.open(CACHE).then((c) => c.put(e.request, copy));
+        }
+        return res;
+      }).catch(() => caches.match(e.request, { ignoreSearch: true }))
+    );
+    return;
+  }
+
+  // Other static assets: serve from cache immediately, refresh in the background.
   e.respondWith(
     caches.match(e.request, { ignoreSearch: true }).then((hit) => {
       const refresh = fetch(e.request).then((res) => {
