@@ -12,9 +12,9 @@
     {
       id: 'local',
       name: 'Встроенная (рекомендуется)',
-      baseUrl: 'https://wma-complimentary-narrow-eden.trycloudflare.com/v1',
+      baseUrl: 'https://mgeparovoz.duckdns.org:8443/v1',
       keyPrefix: '',
-      keyUrl: 'https://wma-complimentary-narrow-eden.trycloudflare.com/health',
+      keyUrl: 'https://mgeparovoz.duckdns.org:8443/health',
       keyHint: 'Встроенная нейросеть на нашем сервере (Gemma 4 E2B, Q8, iGPU). Ключ не нужен.',
       blurb: 'Встроенная Gemma 4 E2B (Q8) — работает на нашем сервере, без ключа и лимитов. Рекомендуется.',
       caps: { streamUsage: false, local: true },

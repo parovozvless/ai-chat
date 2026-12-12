@@ -29,7 +29,7 @@
     fontScale: 1,
     sidebarCollapsed: false,
     baseUrl: '',
-    localBaseUrl: 'https://wma-complimentary-narrow-eden.trycloudflare.com/v1',
+    localBaseUrl: 'https://mgeparovoz.duckdns.org:8443/v1',
 
     /* Web search */
     search: true,
