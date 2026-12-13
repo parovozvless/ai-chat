@@ -141,7 +141,14 @@
       else if (res.status === 403) msg = 'Доступ к этой модели закрыт для вашего ключа ' + name + '.';
       else if (res.status === 404) msg = 'Модель не найдена у ' + name + '. Выберите другую.';
       else if (res.status === 429) {
-        if (daily) msg = 'Лимит ' + name + ': дневная квота исчерпана. Попробуйте завтра или выберите другого провайдера.';
+        const type = String(code || '').toLowerCase();
+        if (type === 'rate_limit') {
+          msg = name + ': не больше одного запроса в минуту.' + (hint ? ' Повторите через ' + humanWait(hint) + '.' : '');
+        } else if (type === 'queue_full') {
+          msg = name + ': очередь заполнена. Подождите немного — запрос повторится автоматически.';
+        } else if (type === 'queue_timeout') {
+          msg = name + ': модель долго занята. Запрос повторится автоматически.';
+        } else if (daily) msg = 'Лимит ' + name + ': дневная квота исчерпана. Попробуйте завтра или выберите другого провайдера.';
         else if (hint) msg = 'Лимит ' + name + ': слишком много запросов. Освободится примерно через ' + humanWait(hint) + '.';
         else msg = 'Лимит ' + name + ': слишком много запросов. Подождите немного и попробуйте снова.';
       }
@@ -186,7 +193,9 @@
       const o = opts || {};
       const model = o.modelInfo || null;
       const context = (model && model.context) || 131072;
-      const budget = Math.max(2000, Math.floor(context * 0.72) - (o.maxTokens || 4096));
+      const maxOut = Math.max(512, Number(o.maxTokens) || 4096);
+      const reserve = Math.min(maxOut, Math.max(1024, Math.floor(context * 0.35)));
+      const budget = Math.max(2000, Math.floor(context * 0.80) - reserve);
 
       const out = [];
       if (systemPrompt && systemPrompt.trim()) out.push({ role: 'system', content: systemPrompt.trim() });
@@ -267,7 +276,17 @@
       else if (typeof s.temperature === 'number') body.temperature = s.temperature;
       if (typeof opts.topP === 'number') body.top_p = opts.topP;
       else if (typeof s.topP === 'number') body.top_p = s.topP;
-      const max = opts.maxTokens || s.maxTokens || 4096;
+      let max = opts.maxTokens || s.maxTokens || 4096;
+      const info = opts.modelInfo || this.modelInfo(opts.model);
+      if (info && info.context) {
+        const ctx = Number(info.context) || 0;
+        if (ctx > 0) {
+          const used = global.Providers ? Providers.estimateMessages(opts.messages) : 0;
+          const room = Math.max(256, ctx - used - 192);
+          max = Math.min(max, Math.floor(ctx * 0.5), room);
+          max = Math.max(256, Math.floor(max));
+        }
+      }
       if (p && p.id === 'groq') body.max_completion_tokens = max;
       else body.max_tokens = max;
       if (body.stream && caps.streamUsage) body.stream_options = { include_usage: true };
@@ -290,13 +309,22 @@
       const started = performance.now();
       const body = this._body(opts);
       const p = this.provider();
+      const turnId = opts.turnId || ('turn-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8));
 
       const sendOnce = async (b) => {
         let res;
         try {
+          const headers = this.headers();
+          // Only the built-in model needs turn grouping: its proxy allows one
+          // user turn per minute but must let agent tool-calls continue.
+          if (p && p.id === 'local') {
+            headers['X-Turn-Id'] = turnId;
+            const cid = Store.state.settings.clientId;
+            if (cid) headers['X-Client-Id'] = cid;
+          }
           res = await fetch(this.base() + '/chat/completions', {
             method: 'POST',
-            headers: this.headers(),
+            headers,
             body: JSON.stringify(b),
             signal: opts.signal,
           });

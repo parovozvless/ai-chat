@@ -15,11 +15,11 @@
       baseUrl: 'https://mgeparovoz.duckdns.org:8443/v1',
       keyPrefix: '',
       keyUrl: 'https://mgeparovoz.duckdns.org:8443/health',
-      keyHint: 'Встроенная нейросеть на нашем сервере (Gemma 4 E2B, Q8, iGPU). Ключ не нужен.',
-      blurb: 'Встроенная Gemma 4 E2B (Q8) — работает на нашем сервере, без ключа и лимитов. Рекомендуется.',
+      keyHint: 'Встроенная нейросеть на нашем сервере (Gemma 4 E2B, Q8, iGPU). Ключ не нужен, один запрос в минуту.',
+      blurb: 'Встроенная Gemma 4 E2B (Q8) — работает на нашем сервере, без ключа. Один запрос в минуту, остальные ждут в очереди.',
       caps: { streamUsage: false, local: true },
       fallback: [
-        { id: 'gemma-4-e2b-it-q8_0', name: 'Gemma 4 E2B IT (Q8_0, встроенная, iGPU)', context: 8192, vision: true, tools: true, reasoning: false, free: true },
+        { id: 'gemma-4-e2b-it-q8_0', name: 'Gemma 4 E2B IT (Q8_0, встроенная, iGPU)', context: 32768, vision: true, tools: true, reasoning: false, free: true },
       ],
     },
     {
@@ -259,10 +259,12 @@
       const custom = s && s.localBaseUrl ? String(s.localBaseUrl).trim() : '';
       if (p.id === 'local') {
         const host = (global.location && location.hostname) || '';
-        // When opened on the host itself, prefer localhost server.
+        // When opened on the host itself, use the local queue proxy (it has the
+        // same rate limit and streaming behaviour as the public endpoint).
         if (host === 'localhost' || host === '127.0.0.1') {
-          if (custom && !custom.includes('trycloudflare.com')) return custom.replace(/\/+$/, '');
-          return 'http://127.0.0.1:11434/v1';
+          const isPublicDefault = !custom || custom.includes('mgeparovoz.duckdns.org') || custom.includes('trycloudflare.com');
+          if (isPublicDefault) return 'http://127.0.0.1:11435/v1';
+          return custom.replace(/\/+$/, '');
         }
         // Public visitors: never use localhost/old tunnel values from stale storage.
         if (custom && !custom.includes('127.0.0.1') && !custom.includes('localhost') && !custom.includes('trycloudflare.com')) {

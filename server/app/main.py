@@ -56,24 +56,28 @@ FILE_TTL_ANON = 24 * 3600
 FILE_TTL_UNLOCKED = 7 * 24 * 3600
 
 LIMITS = {
-    # Очень большие лимиты (локальный/собственный хостинг). 
+    # 5× the original free plan (10 runs/day, 60 s, 400 MB, 256 KB, 50 MB,
+    # 60 files). The browser quota in js/sandbox.js must stay in sync with
+    # exec_per_day; the server additionally enforces it by X-Client-Id.
     "anon": {
-        "exec_per_day": 100000,
+        "exec_per_day": 50,
         "timeout": 300,
         "memory_mb": 2048,
-        "output_kb": 2048,
+        "output_kb": 1280,
         "file_mb": 500,
+        "output_total_mb": 2048,
         "files": 500,
         "input_file_mb": 500,
         "input_total_mb": 2048,
-        "steps": 100,
+        "steps": 60,
     },
     "unlocked": {
-        "exec_per_day": 100000,
+        "exec_per_day": 1000,
         "timeout": 600,
         "memory_mb": 4096,
         "output_kb": 4096,
         "file_mb": 1024,
+        "output_total_mb": 4096,
         "files": 1000,
         "input_file_mb": 1024,
         "input_total_mb": 4096,
@@ -82,7 +86,7 @@ LIMITS = {
 }
 
 GLOBAL_EXEC_PER_DAY = int(os.environ.get("GLOBAL_EXEC_PER_DAY", "100000"))
-MAX_INPUT_FILES = 200
+MAX_INPUT_FILES = 500
 TOTAL_MEMORY_MB = int(os.environ.get("TOTAL_MEMORY_MB", "8192"))
 
 app = FastAPI(title="AI Chat Sandbox", version="1.0.0", docs_url=None, redoc_url=None)
@@ -156,42 +160,65 @@ def today() -> str:
 
 
 class Counter:
-    """In-memory daily counters. One process per app instance is enough."""
+    """In-memory daily counters. One process per app instance is enough.
+
+    Quota is consumed only after a run actually gets an execution slot, so a
+    busy sandbox (429) or a rejected request never burns the user's day.
+    """
 
     def __init__(self) -> None:
         self._day = today()
         self._global = 0
         self._by_key: Dict[str, int] = {}
-        self._unlock_by_ip: Dict[str, int] = {}
+        self._unlock_by_ip: Dict[str, List[float]] = {}
+        self._lock = threading.Lock()
 
     def _roll(self) -> None:
         if self._day != today():
             self._day = today()
             self._global = 0
             self._by_key.clear()
-            self._unlock_by_ip.clear()
 
     def exec_count(self, key: str) -> int:
-        self._roll()
-        return self._by_key.get(key, 0)
-
-    def add_exec(self, key: str) -> int:
-        self._roll()
-        self._global += 1
-        self._by_key[key] = self._by_key.get(key, 0) + 1
-        return self._global
+        with self._lock:
+            self._roll()
+            return self._by_key.get(key, 0)
 
     def global_count(self) -> int:
-        self._roll()
-        return self._global
+        with self._lock:
+            self._roll()
+            return self._global
+
+    def reserve_exec(self, key: str, day_limit: int, global_limit: int) -> bool:
+        """Atomically checks limits and consumes one run."""
+        with self._lock:
+            self._roll()
+            if self._global >= global_limit:
+                return False
+            used = self._by_key.get(key, 0)
+            if used >= day_limit:
+                return False
+            self._global += 1
+            self._by_key[key] = used + 1
+            return True
 
     def unlock_attempts(self, ip: str) -> int:
-        self._roll()
-        return self._unlock_by_ip.get(ip, 0)
+        """Successful/failed unlock attempts during the last hour."""
+        now = time.time()
+        with self._lock:
+            attempts = [t for t in self._unlock_by_ip.get(ip, []) if now - t < 3600]
+            if attempts:
+                self._unlock_by_ip[ip] = attempts
+            else:
+                self._unlock_by_ip.pop(ip, None)
+            return len(attempts)
 
     def add_unlock_attempt(self, ip: str) -> None:
-        self._roll()
-        self._unlock_by_ip[ip] = self._unlock_by_ip.get(ip, 0) + 1
+        now = time.time()
+        with self._lock:
+            attempts = [t for t in self._unlock_by_ip.get(ip, []) if now - t < 3600]
+            attempts.append(now)
+            self._unlock_by_ip[ip] = attempts
 
 
 counter = Counter()
@@ -232,11 +259,12 @@ def can_isolate_network() -> bool:
     return network_prefix() is not None
 
 
-def limit_resources(memory_mb: int, cpu_seconds: int) -> None:
+def limit_resources(memory_mb: int, cpu_seconds: int, file_mb: int = 64) -> None:
     import resource
 
     def _apply() -> None:
         mem = memory_mb * 1024 * 1024
+        max_file = max(1, file_mb) * 1024 * 1024
         try:
             resource.setrlimit(resource.RLIMIT_AS, (mem, mem))
         except Exception:
@@ -245,8 +273,10 @@ def limit_resources(memory_mb: int, cpu_seconds: int) -> None:
             resource.setrlimit(resource.RLIMIT_CPU, (cpu_seconds, cpu_seconds + 1))
         except Exception:
             pass
+        # Keep in sync with LIMITS["file_mb"]: the old hardcoded 64 MB made
+        # the advertised 500 MB file limit impossible to reach.
         try:
-            resource.setrlimit(resource.RLIMIT_FSIZE, (64 * 1024 * 1024, 64 * 1024 * 1024))
+            resource.setrlimit(resource.RLIMIT_FSIZE, (max_file, max_file))
         except Exception:
             pass
         try:
@@ -282,7 +312,7 @@ class InFile(BaseModel):
 class ExecIn(BaseModel):
     code: str = Field(max_length=200_000)
     lang: str = Field(default="python", max_length=20)
-    timeout: int = Field(default=0, ge=0, le=120)
+    timeout: int = Field(default=0, ge=0, le=600)
     files: List[InFile] = Field(default_factory=list)
 
 
@@ -342,9 +372,11 @@ def write_inputs(root: Path, files: Iterable[InFile], max_file_mb: int, max_tota
         dest.write_bytes(raw)
 
 
-def collect_outputs(root: Path, max_files: int, max_file_mb: int, skip: Iterable[str] = ()) -> List[Dict[str, Any]]:
+def collect_outputs(root: Path, max_files: int, max_file_mb: int, max_total_mb: int = 2048, skip: Iterable[str] = ()) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     limit = max_file_mb * 1024 * 1024
+    total_limit = max(1, max_total_mb) * 1024 * 1024
+    total = 0
     skip = set(skip)
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if not d.startswith(".") and d != "__pycache__"]
@@ -357,9 +389,10 @@ def collect_outputs(root: Path, max_files: int, max_file_mb: int, skip: Iterable
             except OSError:
                 continue
             rel = str(path.relative_to(root))
-            if size > limit:
+            if size > limit or total + size > total_limit:
                 continue
             out.append({"name": rel, "size": size})
+            total += size
             if len(out) >= max_files:
                 return out
     return out
@@ -465,7 +498,7 @@ def chown_tree(root: Path, uid: int, gid: int) -> None:
                 pass
 
 
-def run_code(code: str, lang: str, timeout: int, memory_mb: int, files: List[InFile], ttl: int, max_files: int, max_file_mb: int, max_input_mb: int, max_input_total_mb: int) -> Dict[str, Any]:
+def run_code(code: str, lang: str, timeout: int, memory_mb: int, files: List[InFile], ttl: int, max_files: int, max_file_mb: int, max_input_mb: int, max_input_total_mb: int, max_output_mb: int = 2048) -> Dict[str, Any]:
     work = Path(tempfile.mkdtemp(prefix="exec-", dir="/tmp"))
     exec_id = secrets.token_hex(16)
     identity = sandbox_identity(exec_id)
@@ -501,7 +534,7 @@ def run_code(code: str, lang: str, timeout: int, memory_mb: int, files: List[InF
             wrapper.write_text(PY_WRAPPER, encoding="utf-8")
             cmd = [sys.executable, "-I", "-B", str(wrapper), str(code_file)]
 
-        preexec = limit_resources(memory_mb, timeout)
+        preexec = limit_resources(memory_mb, timeout, max_file_mb)
         if identity:
             uid, gid = identity
             os.chmod(work, 0o755)
@@ -550,7 +583,7 @@ def run_code(code: str, lang: str, timeout: int, memory_mb: int, files: List[InF
     finally:
         elapsed_ms = int((time.monotonic() - started) * 1000)
         try:
-            outputs = collect_outputs(work, max_files, max_file_mb, skip=[code_file.name])
+            outputs = collect_outputs(work, max_files, max_file_mb, max_output_mb, skip=[code_file.name])
         except Exception:
             outputs = []
 
@@ -653,25 +686,33 @@ def execute(payload: ExecIn, request: Request, authorization: Optional[str] = He
 
     if counter.global_count() >= GLOBAL_EXEC_PER_DAY:
         raise HTTPException(status_code=429, detail="Общий дневной лимит песочницы исчерпан. Попробуйте завтра.")
-    used = counter.exec_count(key)
-    if used >= lim["exec_per_day"]:
-        raise HTTPException(status_code=429, detail="Дневной лимит расширенных запусков исчерпан (10 в день). Код разблокировки снимает ограничение.")
 
     lang = "bash" if payload.lang.lower() in ("bash", "sh", "shell", "zsh") else "python"
     if lang == "bash" and not session.get("unlocked"):
         raise HTTPException(status_code=403, detail="Shell доступен только с кодом разблокировки.")
     timeout = payload.timeout or lim["timeout"]
     timeout = max(3, min(lim["timeout"], timeout))
-    counter.add_exec(key)
 
     if not EXEC_SLOTS.acquire(timeout=8):
         raise HTTPException(status_code=429, detail="Песочница занята, попробуйте через несколько секунд.")
+    used = 0
     try:
+        # Consume quota only after the slot is secured. Previously a busy
+        # sandbox still burned one of the daily runs.
+        if not counter.reserve_exec(key, lim["exec_per_day"], GLOBAL_EXEC_PER_DAY):
+            if counter.global_count() >= GLOBAL_EXEC_PER_DAY:
+                raise HTTPException(status_code=429, detail="Общий дневной лимит песочницы исчерпан. Попробуйте завтра.")
+            raise HTTPException(
+                status_code=429,
+                detail=f"Дневной лимит расширенных запусков исчерпан ({lim['exec_per_day']} в день). Код разблокировки снимает ограничение.",
+            )
+        used = counter.exec_count(key)
         ttl = FILE_TTL_UNLOCKED if session.get("unlocked") else FILE_TTL_ANON
         result = run_code(
             payload.code, lang, timeout, lim["memory_mb"], payload.files,
             ttl=ttl, max_files=lim["files"], max_file_mb=lim["file_mb"],
             max_input_mb=lim["input_file_mb"], max_input_total_mb=lim["input_total_mb"],
+            max_output_mb=lim.get("output_total_mb", 2048),
         )
     finally:
         EXEC_SLOTS.release()
@@ -689,7 +730,7 @@ def execute(payload: ExecIn, request: Request, authorization: Optional[str] = He
     if len(result["stderr"]) > max_out:
         result["stderr"] = result["stderr"][:max_out] + "\n…[вывод обрезан]"
 
-    return JSONResponse(result, headers={"X-RateLimit-Remaining": str(max(0, lim["exec_per_day"] - used - 1))})
+    return JSONResponse(result, headers={"X-RateLimit-Remaining": str(max(0, lim["exec_per_day"] - used))})
 
 
 @app.get("/v1/files/{exec_id}/{name:path}")

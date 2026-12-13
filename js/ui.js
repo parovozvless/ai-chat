@@ -544,7 +544,7 @@
             </div>
           </div>
           <div class="set-row set-row--stack">
-            <div class="set-row__text"><span class="set-row__title">${prov && prov.id==='local' ? 'Адрес встроенной нейросети' : 'Ключ ' + esc(prov ? prov.name : '')}</span><span class="set-row__desc">${prov && prov.id==='local' ? 'OpenAI-совместимый адрес встроенной нейросети. Ключ не нужен.' : 'Запросы идут из браузера напрямую в сервис, ключ нигде не сохраняется на сервере'}</span></div>
+            <div class="set-row__text"><span class="set-row__title">${prov && prov.id==='local' ? 'Адрес встроенной нейросети' : 'Ключ ' + esc(prov ? prov.name : '')}</span><span class="set-row__desc">${prov && prov.id==='local' ? 'OpenAI-совместимый адрес встроенной нейросети. Ключ не нужен; один запрос в минуту, остальные ждут в очереди.' : 'Запросы идут из браузера напрямую в сервис, ключ нигде не сохраняется на сервере'}</span></div>
             <div class="keyfield">
               <input class="input" id="apiKey" type="${prov && prov.id==='local' ? 'text' : 'password'}" value="${esc(prov && prov.id==='local' ? (s.localBaseUrl || 'https://mgeparovoz.duckdns.org:8443/v1') : key)}" autocomplete="off" spellcheck="false" placeholder="${esc(prov && prov.id==='local' ? 'http://127.0.0.1:11434/v1' : (prov && prov.keyPrefix ? prov.keyPrefix + '…' : 'ключ…'))}">
               <button class="icon-btn" data-act="toggle-key" title="Показать">${ic('globe', 18)}</button>
@@ -611,7 +611,7 @@
           ${(() => {
             const unlocked = !!s.unlockToken;
             const u = s.extendedUsage || {};
-            const perDay = (global.Sandbox && Sandbox.EXTENDED_PER_DAY) || 10;
+            const perDay = (global.Sandbox && Sandbox.EXTENDED_PER_DAY) || 50;
             const used = u.date === new Date().toISOString().slice(0, 10) ? Math.max(0, Number(u.count) || 0) : 0;
             return `<div class="set-row"><div class="set-row__text"><span class="set-row__title">Расширенные запуски</span><span class="set-row__desc">${unlocked ? 'Лимит снят кодом разблокировки' : `Сегодня: ${used} из ${perDay}${used < perDay ? '' : ' — лимит исчерпан, счётчик обнулится завтра'}`}</span></div></div>`;
           })()}
@@ -626,8 +626,8 @@
               <button class="btn btn--tonal" data-act="unlock">Проверить</button>
             </div>
           </div>
-          ${sliderRow('agentSteps', 'Шагов агента', 'Сколько раз модель может запустить код за один ответ', 1, 12, 1, (v) => v + '')}
-          <div class="set-note"><div>Первый запуск грузит Python (~10 МБ) с CDN — дальше он уже в кэше браузера. В браузере доступно 8 МБ входных файлов и 20 секунд на запуск. Если не хватает — предложим расширенный режим на сервере, 10 запусков в день.</div></div>
+          ${sliderRow('agentSteps', 'Шагов агента', 'Сколько раз модель может запустить код за один ответ', 1, 60, 1, (v) => v + '')}
+          <div class="set-note"><div>Первый запуск грузит Python (~10 МБ) с CDN — дальше он уже в кэше браузера. В браузере доступно 40 МБ входных файлов и 20 секунд на запуск: дольше держать вкладку зависшей нельзя. Если не хватает — предложим расширенный режим на сервере, 50 запусков в день.</div></div>
         `)}
         ${section('Данные', 'server', `
           <div class="set-row"><div class="set-row__text"><span class="set-row__title">Экспорт всех чатов</span><span class="set-row__desc">Файл JSON — можно импортировать обратно</span></div><button class="btn btn--outline" data-act="export-all">Скачать</button></div>

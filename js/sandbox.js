@@ -5,9 +5,9 @@
 
   const settings = () => global.Store.state.settings;
   const LOCAL_TIMEOUT = 20000;
-  const REMOTE_TIMEOUT = 60000;
-  const LOCAL_MAX_INPUT = 8 * 1024 * 1024;
-  const EXTENDED_PER_DAY = 10;
+  const REMOTE_TIMEOUT = 300000;
+  const LOCAL_MAX_INPUT = 40 * 1024 * 1024;
+  const EXTENDED_PER_DAY = 50;
   const FRAME_URL = 'sandbox/frame.html?v=2';
 
   function todayKey() {
@@ -159,6 +159,7 @@
     tokenUntil: 0,
     unlockToken: '',
     limits: null,
+    lastRemaining: null,
 
     base() {
       return String(settings().remoteUrl || '').replace(/\/+$/, '');
@@ -196,6 +197,7 @@
           body: o.body ? JSON.stringify(o.body) : undefined,
           signal: ctrl.signal,
         });
+        this.lastRemaining = res.headers.get('x-ratelimit-remaining');
         if (!res.ok) {
           let msg = 'Песочница ответила ' + res.status;
           try {
@@ -232,7 +234,12 @@
       const data = await this.request('/v1/session', { method: 'POST', body: { client: 'web' }, timeout: 20000 });
       this.token = data.token || '';
       this.tokenUntil = Date.now() + (data.expiresIn || 3600) * 1000;
-      if (data.limits) this.limits = data.limits;
+      if (data.limits) {
+        this.limits = data.limits;
+        if (typeof data.limits.execLeftToday === 'number' && global.Sandbox) {
+          global.Sandbox.syncUsage(EXTENDED_PER_DAY - data.limits.execLeftToday);
+        }
+      }
       return this.token;
     },
 
@@ -315,7 +322,7 @@
       return settings().sandbox === 'remote' ? 'blitz' : settings().sandbox === 'local' ? 'браузер' : 'авто';
     },
 
-    /* ---------- extended-mode quota (per browser, 10 runs a day) ---------- */
+    /* ---------- extended-mode quota (per browser, 50 runs a day) ---------- */
 
     unlocked() {
       return !!(this.Remote.unlockToken || settings().unlockToken);
@@ -333,6 +340,15 @@
       return Math.max(0, EXTENDED_PER_DAY - this.usage().count);
     },
 
+    syncUsage(count) {
+      const n = Math.max(0, Math.floor(Number(count) || 0));
+      if (!Number.isFinite(n)) return;
+      const u = this.usage();
+      if (u.count === n) return;
+      settings().extendedUsage = { date: todayKey(), count: n };
+      if (global.Store && global.Store.save) global.Store.save();
+    },
+
     consumeExtended() {
       const u = this.usage();
       u.count += 1;
@@ -344,6 +360,18 @@
     markExtendedUsedUp() {
       settings().extendedUsage = { date: todayKey(), count: EXTENDED_PER_DAY };
       if (global.Store && global.Store.save) global.Store.save();
+    },
+
+    /** Limits advertised by the current server deployment (for UI copy). */
+    serverLimits() {
+      const all = this.Remote.limits || {};
+      const l = (this.unlocked() ? all.unlocked : all.anon) || all.anon || {};
+      return {
+        timeout: Number(l.timeout) || Math.round(REMOTE_TIMEOUT / 1000),
+        memory: Number(l.memory_mb) || 2048,
+        file: Number(l.file_mb) || 500,
+        files: Number(l.files) || 500,
+      };
     },
 
     /** Why the browser sandbox is not enough for this job ('' when it is fine). */
@@ -361,7 +389,8 @@
     },
 
     limitNote(reason) {
-      return 'Браузерная песочница не справилась: ' + reason + '. Этот же код можно выполнить в расширенном режиме на сервере: до ' + Math.round(REMOTE_TIMEOUT / 1000) + ' с, 400 МБ, любые pip-пакеты и файлы до 50 МБ.';
+      const lim = this.serverLimits();
+      return 'Браузерная песочница не справилась: ' + reason + '. Этот же код можно выполнить в расширенном режиме на сервере: до ' + lim.timeout + ' с, ' + lim.memory + ' МБ, любые pip-пакеты и файлы до ' + lim.file + ' МБ.';
     },
 
     async warmup() {
@@ -409,6 +438,7 @@
 
       if (settings().sandbox === 'remote' && this.Remote.enabled()) {
         const res = await this.runExtended(code, o);
+        if (res.quota || res.declined) return res;
         if (res.remoteFailed) {
           const local = await this.Local.run(code, { ...o, timeout: LOCAL_TIMEOUT });
           const why = String(res.error || 'ошибка').replace(/^Расширенный режим:\s*/, '');
@@ -437,7 +467,8 @@
 
       const left = this.extendedLeft();
       if (left <= 0) {
-        res.note += ' Лимит расширенных запусков на сегодня исчерпан (10 из 10).';
+        res.note += ' Лимит расширенных запусков на сегодня исчерпан (' + EXTENDED_PER_DAY + ' из ' + EXTENDED_PER_DAY + ').';
+        res.declined = true;
         return res;
       }
       if (o.onStatus) o.onStatus('limit', 'браузер не справился: ' + reason);
@@ -453,19 +484,42 @@
       if (!this.unlocked() && this.extendedLeft() <= 0) {
         return {
           ok: false, files: [], engine: 'remote', stdout: '', stderr: '',
-          error: 'Лимит расширенных запусков на сегодня исчерпан (10 из 10). Завтра счётчик обнулится, либо введите код разблокировки в настройках.',
+          error: 'Лимит расширенных запусков на сегодня исчерпан (' + EXTENDED_PER_DAY + ' из ' + EXTENDED_PER_DAY + '). Завтра счётчик обнулится, либо введите код разблокировки в настройках.',
+          note: 'Расширенные запуски на сегодня закончились. Завтра счётчик обнулится; код разблокировки снимает лимит.',
+          declined: true,
+          quota: true,
         };
       }
       if (o.onStatus) o.onStatus('remote', 'расширенный режим');
+      this.Remote.lastRemaining = null;
+      // Tool calls carry the short browser timeout. The server has its own
+      // larger limit, so never forward 20 s as the server-side timeout.
+      const remoteTimeout = Math.max(Number(o.timeout) || 0, REMOTE_TIMEOUT);
       try {
-        const res = await this.Remote.run(code, { ...o, timeout: o.timeout || REMOTE_TIMEOUT });
-        if (!this.unlocked()) this.consumeExtended();
+        const res = await this.Remote.run(code, { ...o, timeout: remoteTimeout });
+        if (!this.unlocked()) {
+          const left = Number(this.Remote.lastRemaining);
+          if (Number.isFinite(left)) this.syncUsage(EXTENDED_PER_DAY - left);
+          else this.consumeExtended();
+        }
         res.extended = true;
         return res;
       } catch (err) {
         const status = err && err.status;
         const message = String(err && err.message || err);
-        if (status === 429 && /лимит/i.test(message) && !/занята|Общий/i.test(message)) this.markExtendedUsedUp();
+        // Server quota is final: do not retry it and do not fall back to the
+        // browser, otherwise the agent would loop against the same limit.
+        const exhausted = status === 429 && /лимит|quota/i.test(message) && !/занят|общ|очеред|queue/i.test(message);
+        if (exhausted) {
+          this.markExtendedUsedUp();
+          return {
+            ok: false, files: [], engine: 'remote', stdout: '', stderr: '',
+            error: 'Расширенный режим: ' + message,
+            note: 'Лимит расширенных запусков на сегодня исчерпан. Завтра счётчик обнулится, либо введите код разблокировки в настройках.',
+            declined: true,
+            quota: true,
+          };
+        }
         return {
           ok: false, files: [], engine: 'remote', stdout: '', stderr: '',
           error: 'Расширенный режим: ' + message,
@@ -572,13 +626,15 @@
       }
 
       if (name === 'run_shell') {
+        if (this.Remote.state !== 'up') await this.Remote.probe(2500);
         if (this.Remote.state !== 'up') return { text: 'Shell доступен только через песочницу blitz, а она сейчас недоступна.' };
         await this.Remote.session();
+        const sec = Math.max(3, Math.min(600, Number(args.timeout) || 30));
         try {
           const data = await this.Remote.request('/v1/exec', {
             method: 'POST',
-            timeout: 60000,
-            body: { code: this.Remote.mapPaths(String(args.command || '')), lang: 'bash', timeout: 30 },
+            timeout: (sec + 20) * 1000,
+            body: { code: this.Remote.mapPaths(String(args.command || '')), lang: 'bash', timeout: sec },
           });
           await global.Files.syncFromSandbox(chatId, await this.Remote.fetchFiles(data.files));
           return { text: formatResult({ stdout: data.stdout, stderr: data.stderr, error: data.error, ms: data.ms, ok: data.ok !== false }, limit) };

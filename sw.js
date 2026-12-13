@@ -1,5 +1,5 @@
 /* Offline app shell. API calls and other origins always go to the network. */
-const CACHE = 'ai-chat-shell-v12';
+const CACHE = 'ai-chat-shell-v13';
 const SHELL = [
   './',
   './index.html',

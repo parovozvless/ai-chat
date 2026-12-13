@@ -67,7 +67,8 @@
       const o = opts || {};
       const chat = o.chat;
       const modelInfo = o.modelInfo || {};
-      const maxSteps = Math.max(1, Math.min(12, o.maxSteps || settings().agentSteps || 6));
+      const maxSteps = Math.max(1, Math.min(60, o.maxSteps || settings().agentSteps || 6));
+      const turnId = 'agent-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
       const tools = o.tools || [];
       const parts = [];
       let usage = null;
@@ -103,6 +104,8 @@
         const part = addText('', true);
         const res = await global.API.chat({
           model: o.model,
+          modelInfo,
+          turnId,
           messages,
           signal: o.signal,
           tools,
@@ -203,10 +206,13 @@
           if (o.onPartUpdate) o.onPartUpdate(stepPart);
 
           if (toolOut && toolOut.declined) {
+            const quota = !!(toolOut.result && toolOut.result.quota);
             const note = {
               id: uid(),
               type: 'text',
-              text: '\n\n_Остановился: расширенный режим не нужен или отклонён. Если задача всё же важна — включите расширенный режим в настройках или повторите запрос._',
+              text: quota
+                ? '\n\n_Остановился: на сегодня закончились расширенные запуски. Завтра счётчик обнулится, либо введите код разблокировки в настройках._'
+                : '\n\n_Остановился: расширенный режим не нужен или отклонён. Если задача всё же важна — включите расширенный режим в настройках или повторите запрос._',
               done: true,
             };
             parts.push(note);
@@ -218,13 +224,30 @@
           messages.push({ role: 'tool', tool_call_id: call.id, content: toolText || '(пусто)' });
 
           // Keep the request inside the window even after big tool outputs.
+          // Recompute after every removal (the old code compared against a
+          // stale total and could drop almost the entire conversation), and
+          // always remove a whole assistant/tool block so tool_call_id
+          // pairing stays valid.
           if (global.Providers) {
-            const total = Providers.estimateMessages(messages);
-            const budget = Math.max(2000, Math.floor((modelInfo.context || 131072) * 0.72) - (settings().maxTokens || 4096));
+            const context = Number(modelInfo.context) || 131072;
+            const maxOut = Math.max(512, Number(settings().maxTokens) || 4096);
+            const reserve = Math.min(maxOut, Math.max(1024, Math.floor(context * 0.35)));
+            const budget = Math.max(2000, Math.floor(context * 0.80) - reserve);
+            let total = Providers.estimateMessages(messages);
             while (total > budget && messages.length > 3) {
-              const idx = messages[0].role === 'system' ? 1 : 0;
-              messages.splice(idx, 1);
-              contextDropped++;
+              let idx = messages[0].role === 'system' ? 1 : 0;
+              let count = 1;
+              if (messages[idx] && messages[idx].role === 'tool') {
+                while (idx > 0 && messages[idx - 1].role === 'tool') idx--;
+                if (messages[idx - 1] && messages[idx - 1].role === 'assistant') idx--;
+              }
+              if (messages[idx] && messages[idx].role === 'assistant' && messages[idx].tool_calls) {
+                count = 1;
+                while (messages[idx + count] && messages[idx + count].role === 'tool') count++;
+              }
+              messages.splice(idx, count);
+              contextDropped += count;
+              total = Providers.estimateMessages(messages);
             }
           }
         }

@@ -98,6 +98,7 @@
         stepsHost.innerHTML = `<ol class="onboarding__steps">
           <li><span>Встроенная модель уже настроена. Ключ не нужен.</span></li>
           <li><span>Работает с нашего сервера (Gemma 4 E2B Q8) — доступна из любой точки мира.</span></li>
+          <li><span>Один запрос в минуту; остальные встают в очередь и не теряются.</span></li>
           <li><span>Адрес: <code>https://mgeparovoz.duckdns.org:8443/v1</code>.</span></li>
         </ol>`;
       } else {

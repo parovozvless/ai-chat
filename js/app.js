@@ -1076,6 +1076,7 @@
         const messages = API.buildMessages(history, settings().systemPrompt, { modelInfo, maxTokens: settings().maxTokens });
         const res = await API.chat({
           model: modelId,
+          modelInfo,
           messages,
           signal: state.controller.signal,
           stream: settings().streaming !== false,
@@ -1538,12 +1539,14 @@
 
   /** Asks the user before a browser-limit job is sent to the server. */
   function confirmExtended(reason, left) {
+    const lim = Sandbox.serverLimits();
+    const perDay = Sandbox.EXTENDED_PER_DAY;
     const quota = left === Infinity
       ? 'Лимит снят кодом разблокировки.'
-      : 'Осталось сегодня: ' + left + ' из 10.';
+      : 'Осталось сегодня: ' + left + ' из ' + perDay + '.';
     return UI.confirm({
       title: 'Нужен расширенный режим',
-      text: reason.charAt(0).toUpperCase() + reason.slice(1) + '. Выполнить этот код на сервере? До 60 секунд, 400 МБ памяти, любые pip-пакеты и файлы до 50 МБ. ' + quota,
+      text: reason.charAt(0).toUpperCase() + reason.slice(1) + '. Выполнить этот код на сервере? До ' + lim.timeout + ' секунд, ' + lim.memory + ' МБ памяти, любые pip-пакеты и файлы до ' + lim.file + ' МБ. ' + quota,
       confirmText: 'Да, выполнить',
       cancelText: 'Прервать',
     });
