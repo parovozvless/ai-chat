@@ -368,8 +368,8 @@
       const l = (this.unlocked() ? all.unlocked : all.anon) || all.anon || {};
       return {
         timeout: Number(l.timeout) || Math.round(REMOTE_TIMEOUT / 1000),
-        memory: Number(l.memory_mb) || 2048,
-        file: Number(l.file_mb) || 500,
+        memory: Number(l.memory_mb) || 320,
+        file: Number(l.file_mb) || 64,
         files: Number(l.files) || 500,
       };
     },

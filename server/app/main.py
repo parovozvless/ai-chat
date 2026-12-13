@@ -13,6 +13,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import subprocess
@@ -31,6 +32,7 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
+from starlette.middleware.base import BaseHTTPMiddleware
 
 # ---------------------------------------------------------------------------
 # Configuration (all through env, no secrets in the repository)
@@ -56,31 +58,33 @@ FILE_TTL_ANON = 24 * 3600
 FILE_TTL_UNLOCKED = 7 * 24 * 3600
 
 LIMITS = {
-    # 5× the original free plan (10 runs/day, 60 s, 400 MB, 256 KB, 50 MB,
-    # 60 files). The browser quota in js/sandbox.js must stay in sync with
-    # exec_per_day; the server additionally enforces it by X-Client-Id.
+    # 5× the original *counts* (50 runs/day, 300 s, 1280 KB output, 500 files),
+    # but memory and file sizes are bounded by the real host: the Blitz
+    # container has ~512 MB RAM and ~0.5 GB of /data. The previous 2048/4096 MB
+    # values came from the request, not the hardware, and one big run could
+    # OOM-kill the whole service. See README «Лимиты сервера».
     "anon": {
         "exec_per_day": 50,
         "timeout": 300,
-        "memory_mb": 2048,
+        "memory_mb": 320,
         "output_kb": 1280,
-        "file_mb": 500,
-        "output_total_mb": 2048,
+        "file_mb": 64,
+        "output_total_mb": 128,
         "files": 500,
-        "input_file_mb": 500,
-        "input_total_mb": 2048,
+        "input_file_mb": 16,
+        "input_total_mb": 32,
         "steps": 60,
     },
     "unlocked": {
         "exec_per_day": 1000,
         "timeout": 600,
-        "memory_mb": 4096,
+        "memory_mb": 384,
         "output_kb": 4096,
-        "file_mb": 1024,
-        "output_total_mb": 4096,
+        "file_mb": 128,
+        "output_total_mb": 192,
         "files": 1000,
-        "input_file_mb": 1024,
-        "input_total_mb": 4096,
+        "input_file_mb": 24,
+        "input_total_mb": 40,
         "steps": 200,
     },
 }
@@ -88,8 +92,32 @@ LIMITS = {
 GLOBAL_EXEC_PER_DAY = int(os.environ.get("GLOBAL_EXEC_PER_DAY", "100000"))
 MAX_INPUT_FILES = 500
 TOTAL_MEMORY_MB = int(os.environ.get("TOTAL_MEMORY_MB", "8192"))
+# Base64 files arrive inside JSON, so the whole request is parsed in memory.
+# 56 MB is the most a 512 MB container can take without risking an OOM kill.
+MAX_BODY_BYTES = int(os.environ.get("MAX_BODY_MB", "56")) * 1024 * 1024
 
 app = FastAPI(title="AI Chat Sandbox", version="1.0.0", docs_url=None, redoc_url=None)
+
+
+class MaxBodySizeMiddleware(BaseHTTPMiddleware):
+    """Reject oversized JSON before FastAPI parses it all into memory."""
+
+    async def dispatch(self, request: Request, call_next):  # type: ignore[override]
+        raw = request.headers.get("content-length")
+        if raw is not None:
+            try:
+                length = int(raw)
+            except ValueError:
+                return JSONResponse({"detail": "Некорректный Content-Length."}, status_code=400)
+            if length > MAX_BODY_BYTES:
+                return JSONResponse(
+                    {"detail": f"Запрос больше {MAX_BODY_BYTES // (1024 * 1024)} МБ — уменьшите файлы."},
+                    status_code=413,
+                )
+        return await call_next(request)
+
+
+app.add_middleware(MaxBodySizeMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
@@ -138,9 +166,14 @@ def verify(token: str) -> Optional[Dict[str, Any]]:
 
 
 def client_ip(request: Request) -> str:
+    # The edge proxy appends the real peer to X-Forwarded-For, so the right-most
+    # entry is the one we can trust. Taking the left-most let a client prepend a
+    # fake IP and dodge the unlock / quota limits.
     fwd = request.headers.get("x-forwarded-for", "")
     if fwd:
-        return fwd.split(",")[0].strip()[:64]
+        parts = [p.strip() for p in fwd.split(",") if p.strip()]
+        if parts:
+            return parts[-1][:64]
     return (request.client.host if request.client else "unknown")[:64]
 
 
@@ -222,37 +255,69 @@ class Counter:
 
 
 counter = Counter()
-# The free plan gives the whole container 512 MB: run only a couple of jobs at once.
-EXEC_SLOTS = threading.BoundedSemaphore(int(os.environ.get("MAX_CONCURRENT_EXEC", "2")))
-_network_prefix: Optional[List[str]] = None
-_network_checked = False
+# One run at a time: the container has ~512 MB RAM, so two 384 MB jobs would
+# fight the server for memory. The browser still runs light code locally.
+EXEC_SLOTS = threading.BoundedSemaphore(int(os.environ.get("MAX_CONCURRENT_EXEC", "1")))
+_sandbox_prefix: Optional[List[str]] = None
+_sandbox_hide = False
+_sandbox_checked = False
+
+# Preferred first: user + network + mount + PID namespaces. A private mount
+# namespace lets the wrapper hide the server's storage and source from the job,
+# and the PID namespace guarantees every descendant is killed when the job ends.
+SANDBOX_CANDIDATES = (
+    (["unshare", "-Urnmp", "--fork", "--"], True),
+    (["unshare", "-nmp", "--fork", "--"], True),
+    (["unshare", "-Urn", "--"], False),
+    (["unshare", "-n", "--"], False),
+)
 
 
 def network_prefix() -> Optional[List[str]]:
-    """Returns an `unshare` prefix that gives every run an empty network namespace.
+    """Returns an ``unshare`` prefix that isolates network (and more).
 
-    Unprivileged user namespaces (`-Urn`) work on most modern kernels and inside
-    plain Docker containers; a bare `-n` needs CAP_SYS_ADMIN. When neither works
-    the sandbox still runs, but `/v1/health` reports `networkIsolated: false`.
+    ``-Urnmp`` gives a throw-away user, network, mount and PID namespace. Inside
+    it we also mount empty tmpfs over the service's data directory and ``/srv``,
+    so user code cannot read other people's stored files (the container runs as
+    a single uid) or the app's source. Fallbacks without a mount namespace are
+    still network-isolated; ``/v1/health`` reports the mode.
     """
-    global _network_prefix, _network_checked
-    if _network_checked:
-        return _network_prefix
-    _network_checked = True
-    for args in (["unshare", "-Urn", "--"], ["unshare", "-rn", "--"], ["unshare", "-n", "--"]):
+    global _sandbox_prefix, _sandbox_hide, _sandbox_checked
+    if _sandbox_checked:
+        return _sandbox_prefix
+    _sandbox_checked = True
+    for args, hide in SANDBOX_CANDIDATES:
         try:
             res = subprocess.run(
                 args + ["true"],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                timeout=3,
+                timeout=4,
             )
             if res.returncode == 0:
-                _network_prefix = args
+                _sandbox_prefix = args
+                _sandbox_hide = hide
                 break
         except Exception:
             continue
-    return _network_prefix
+    return _sandbox_prefix
+
+
+def sandbox_cmd(cmd: List[str]) -> List[str]:
+    """Wrap a job command with the isolation prefix and directory hiding."""
+    prefix = network_prefix()
+    if not prefix:
+        return cmd
+    if not _sandbox_hide:
+        return prefix + cmd
+    hide = []
+    for path in (str(DATA_DIR), "/srv"):
+        hide.append(
+            "mount -t tmpfs -o size=1m,mode=700 tmpfs %s 2>/dev/null || true"
+            % shlex.quote(path)
+        )
+    hide.append('exec "$@"')
+    return prefix + ["/bin/sh", "-c", "; ".join(hide), "sandbox"] + cmd
 
 
 def can_isolate_network() -> bool:
@@ -432,6 +497,44 @@ def purge_expired() -> None:
             continue
 
 
+MAX_DATA_MB = int(os.environ.get("MAX_DATA_MB", "360"))
+
+
+def enforce_storage_cap() -> None:
+    """Evict the oldest stored results when /data grows past its safe size.
+
+    The container only has ~0.5 GB of disk; without this, a day of runs at the
+    per-run file limit would fill it and break every later download.
+    """
+    purge_expired()
+    entries: List[Tuple[float, int, Path]] = []
+    total = 0
+    try:
+        for entry in DATA_DIR.iterdir():
+            if not entry.is_dir():
+                continue
+            size = 0
+            for item in entry.rglob("*"):
+                try:
+                    if item.is_file():
+                        size += item.stat().st_size
+                except OSError:
+                    pass
+            entries.append((entry.stat().st_mtime, size, entry))
+            total += size
+    except Exception:
+        return
+    cap = MAX_DATA_MB * 1024 * 1024
+    if total <= cap:
+        return
+    entries.sort(key=lambda e: e[0])
+    for _, size, entry in entries:
+        if total <= int(cap * 0.8):
+            break
+        shutil.rmtree(entry, ignore_errors=True)
+        total -= size
+
+
 # ---------------------------------------------------------------------------
 # Execution
 # ---------------------------------------------------------------------------
@@ -498,7 +601,30 @@ def chown_tree(root: Path, uid: int, gid: int) -> None:
                 pass
 
 
-def run_code(code: str, lang: str, timeout: int, memory_mb: int, files: List[InFile], ttl: int, max_files: int, max_file_mb: int, max_input_mb: int, max_input_total_mb: int, max_output_mb: int = 2048) -> Dict[str, Any]:
+def _drain_capped(stream, sink: List[bytes], limit: int) -> None:
+    """Read a child pipe without ever buffering more than ``limit`` bytes.
+
+    The previous ``proc.communicate()`` kept the whole stdout/stderr in the
+    *server* process, so a program printing gigabytes could OOM-kill uvicorn.
+    We keep reading to let the child finish, but discard everything past the
+    cap.
+    """
+    kept = 0
+    while True:
+        try:
+            chunk = stream.read(65536)
+        except Exception:
+            break
+        if not chunk:
+            break
+        if kept < limit:
+            take = chunk[: limit - kept]
+            if take:
+                sink.append(take)
+                kept += len(take)
+
+
+def run_code(code: str, lang: str, timeout: int, memory_mb: int, files: List[InFile], ttl: int, max_files: int, max_file_mb: int, max_input_mb: int, max_input_total_mb: int, max_output_mb: int = 2048, output_limit: int = 4 * 1024 * 1024) -> Dict[str, Any]:
     work = Path(tempfile.mkdtemp(prefix="exec-", dir="/tmp"))
     exec_id = secrets.token_hex(16)
     identity = sandbox_identity(exec_id)
@@ -550,9 +676,7 @@ def run_code(code: str, lang: str, timeout: int, memory_mb: int, files: List[InF
         else:
             preexec_fn = preexec
 
-        prefix = network_prefix()
-        if prefix:
-            cmd = prefix + cmd
+        cmd = sandbox_cmd(cmd)
 
         proc = subprocess.Popen(
             cmd,
@@ -564,15 +688,40 @@ def run_code(code: str, lang: str, timeout: int, memory_mb: int, files: List[InF
             start_new_session=True,
             preexec_fn=preexec_fn,
         )
+        # Drain both pipes on threads, keeping only a bounded prefix. This is
+        # what stops a chatty program from exhausting the server's memory.
+        out_buf: List[bytes] = []
+        err_buf: List[bytes] = []
+        readers = [
+            threading.Thread(target=_drain_capped, args=(proc.stdout, out_buf, output_limit), daemon=True),
+            threading.Thread(target=_drain_capped, args=(proc.stderr, err_buf, output_limit), daemon=True),
+        ]
+        for t in readers:
+            t.start()
         try:
-            out_b, err_b = proc.communicate(timeout=timeout)
+            proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             try:
                 os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
             except Exception:
                 proc.kill()
-            out_b, err_b = proc.communicate()
+            proc.wait()
             error = f"Выполнение превысило {timeout} с и было остановлено."
+        # Kill any descendant that outlived the main process (background
+        # children). In the PID-namespace path the kernel already does this.
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except Exception:
+            pass
+        for t in readers:
+            t.join(timeout=5)
+        for pipe in (proc.stdout, proc.stderr):
+            try:
+                pipe.close()
+            except Exception:
+                pass
+        out_b = b"".join(out_buf)
+        err_b = b"".join(err_buf)
         stdout = out_b.decode("utf-8", "replace")
         stderr = err_b.decode("utf-8", "replace")
         if proc.returncode not in (0, None) and not error:
@@ -687,6 +836,11 @@ def execute(payload: ExecIn, request: Request, authorization: Optional[str] = He
     if counter.global_count() >= GLOBAL_EXEC_PER_DAY:
         raise HTTPException(status_code=429, detail="Общий дневной лимит песочницы исчерпан. Попробуйте завтра.")
 
+    try:
+        enforce_storage_cap()
+    except Exception:
+        traceback.print_exc()
+
     lang = "bash" if payload.lang.lower() in ("bash", "sh", "shell", "zsh") else "python"
     if lang == "bash" and not session.get("unlocked"):
         raise HTTPException(status_code=403, detail="Shell доступен только с кодом разблокировки.")
@@ -713,6 +867,7 @@ def execute(payload: ExecIn, request: Request, authorization: Optional[str] = He
             ttl=ttl, max_files=lim["files"], max_file_mb=lim["file_mb"],
             max_input_mb=lim["input_file_mb"], max_input_total_mb=lim["input_total_mb"],
             max_output_mb=lim.get("output_total_mb", 2048),
+            output_limit=max(4096, lim["output_kb"] * 1024 + 1),
         )
     finally:
         EXEC_SLOTS.release()

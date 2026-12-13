@@ -424,6 +424,17 @@
     try { return new URL(url).hostname.replace(/^www\./, ''); } catch (e) { return ''; }
   }
 
+  // Only http(s)/mailto links are rendered. Search results are normalised
+  // upstream, but a stray javascript:/data: URL must never become an href.
+  function safeHref(url) {
+    const raw = String(url == null ? '' : url).trim();
+    try {
+      const u = new URL(raw, location.href);
+      if (u.protocol === 'http:' || u.protocol === 'https:' || u.protocol === 'mailto:') return u.href;
+    } catch (e) { /* ignore */ }
+    return '#';
+  }
+
   function sourceKey(url) {
     try {
       const u = new URL(url);
@@ -454,7 +465,7 @@
   function stepSourcesHTML(part) {
     const list = (part.sources || []).slice(0, 8);
     if (!list.length) return '';
-    return `<div class="step__sources">${list.map((s) => `<a class="step__source" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer" title="${esc(s.snippet || s.url)}">
+    return `<div class="step__sources">${list.map((s) => `<a class="step__source" href="${esc(safeHref(s.url))}" target="_blank" rel="noopener noreferrer" title="${esc(s.snippet || s.url)}">
       <span class="step__source-title">${esc(s.title || sourceHost(s.url))}</span>
       <span class="step__source-host">${esc(sourceHost(s.url))}</span>
     </a>`).join('')}</div>`;
@@ -464,7 +475,7 @@
     if (!list.length || settings().searchShowSources === false) return '';
     return `<div class="sources">
       <div class="sources__head"><span class="sources__icon">${ic('globe', 15)}</span>Источники<span class="sources__count">${list.length}</span></div>
-      <div class="sources__list">${list.map((s, i) => `<a class="source" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer" title="${esc(s.snippet || s.title || s.url)}">
+      <div class="sources__list">${list.map((s, i) => `<a class="source" href="${esc(safeHref(s.url))}" target="_blank" rel="noopener noreferrer" title="${esc(s.snippet || s.title || s.url)}">
         <span class="source__num">${i + 1}</span>
         <span class="source__main">
           <span class="source__title">${esc(s.title || sourceHost(s.url))}</span>
