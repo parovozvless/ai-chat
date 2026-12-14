@@ -379,6 +379,9 @@ class ExecIn(BaseModel):
     lang: str = Field(default="python", max_length=20)
     timeout: int = Field(default=0, ge=0, le=600)
     files: List[InFile] = Field(default_factory=list)
+    # Tiny helper modules shipped with the web app (currently docgen.py). They
+    # live in a hidden directory and are never returned as user files.
+    libs: Dict[str, str] = Field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -415,6 +418,26 @@ def safe_name(name: str) -> str:
     return name[:180] or "file.bin"
 
 
+MAX_LIBS_BYTES = 256 * 1024
+
+
+def write_libs(root: Path, libs: Optional[Dict[str, str]]) -> None:
+    """Write the app's helper modules into a hidden import directory."""
+    if not libs:
+        return
+    dest = root / ".docgen_lib"
+    dest.mkdir(parents=True, exist_ok=True)
+    total = 0
+    for name, source in libs.items():
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", str(name or "")):
+            continue
+        raw = str(source or "").encode("utf-8")
+        total += len(raw)
+        if total > MAX_LIBS_BYTES:
+            break
+        (dest / name).write_bytes(raw)
+
+
 def write_inputs(root: Path, files: Iterable[InFile], max_file_mb: int, max_total_mb: int) -> None:
     total = 0
     file_limit = max_file_mb * 1024 * 1024
@@ -446,7 +469,8 @@ def collect_outputs(root: Path, max_files: int, max_file_mb: int, max_total_mb: 
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if not d.startswith(".") and d != "__pycache__"]
         for name in filenames:
-            if name.startswith(".") or name in skip:
+            state = name.startswith(".docgen-") and name.endswith(".json")
+            if (name.startswith(".") and not state) or name in skip:
                 continue
             path = Path(dirpath) / name
             try:
@@ -542,6 +566,7 @@ def enforce_storage_cap() -> None:
 
 PY_WRAPPER = r'''
 import ast, os, sys, traceback
+sys.path.insert(0, os.path.join(os.getcwd(), ".docgen_lib"))
 code_path = sys.argv[1]
 with open(code_path, "r", encoding="utf-8") as fh:
     source = fh.read()
@@ -624,7 +649,7 @@ def _drain_capped(stream, sink: List[bytes], limit: int) -> None:
                 kept += len(take)
 
 
-def run_code(code: str, lang: str, timeout: int, memory_mb: int, files: List[InFile], ttl: int, max_files: int, max_file_mb: int, max_input_mb: int, max_input_total_mb: int, max_output_mb: int = 2048, output_limit: int = 4 * 1024 * 1024) -> Dict[str, Any]:
+def run_code(code: str, lang: str, timeout: int, memory_mb: int, files: List[InFile], ttl: int, max_files: int, max_file_mb: int, max_input_mb: int, max_input_total_mb: int, max_output_mb: int = 2048, output_limit: int = 4 * 1024 * 1024, libs: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     work = Path(tempfile.mkdtemp(prefix="exec-", dir="/tmp"))
     exec_id = secrets.token_hex(16)
     identity = sandbox_identity(exec_id)
@@ -636,6 +661,7 @@ def run_code(code: str, lang: str, timeout: int, memory_mb: int, files: List[InF
     code_file = work / ("main.py" if lang != "bash" else "main.sh")
     try:
         write_inputs(work, files, max_input_mb, max_input_total_mb)
+        write_libs(work, libs)
         # The browser sandbox exposes the workspace as /mnt/data; the server runs
         # every job in its own temp dir. Rewrite the well-known path so the same
         # model code works on both engines.
@@ -868,6 +894,7 @@ def execute(payload: ExecIn, request: Request, authorization: Optional[str] = He
             max_input_mb=lim["input_file_mb"], max_input_total_mb=lim["input_total_mb"],
             max_output_mb=lim.get("output_total_mb", 2048),
             output_limit=max(4096, lim["output_kb"] * 1024 + 1),
+            libs=payload.libs,
         )
     finally:
         EXEC_SLOTS.release()

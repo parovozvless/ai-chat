@@ -8,7 +8,25 @@
   const REMOTE_TIMEOUT = 300000;
   const LOCAL_MAX_INPUT = 40 * 1024 * 1024;
   const EXTENDED_PER_DAY = 50;
-  const FRAME_URL = 'sandbox/frame.html?v=2';
+  const FRAME_URL = 'sandbox/frame.html?v=7';
+  const DOC_LIB_URL = 'sandbox/docgen.py?v=6';
+
+  /* docgen.py is shipped with the app and injected into both engines, so the
+     browser and the server use exactly the same document builder. */
+  const DocLib = {
+    source: '',
+    promise: null,
+    async get() {
+      if (this.source) return this.source;
+      if (!this.promise) {
+        this.promise = fetch(DOC_LIB_URL, { cache: 'force-cache' })
+          .then((res) => (res.ok ? res.text() : ''))
+          .then((text) => { this.source = text || ''; return this.source; })
+          .catch(() => '');
+      }
+      return this.promise;
+    },
+  };
 
   function todayKey() {
     return new Date().toISOString().slice(0, 10);
@@ -129,6 +147,7 @@
       const id = 'job-' + (++this.seq);
       const timeout = o.timeout || LOCAL_TIMEOUT;
       this.onStatus = o.onStatus || null;
+      const libSource = await DocLib.get();
       return new Promise((resolve) => {
         const timer = setTimeout(() => {
           this.pending.delete(id);
@@ -144,6 +163,7 @@
         this.pending.set(id, { resolve, timer });
         this.frame.contentWindow.postMessage({
           type: 'exec', id, code, files: o.files || [], quiet: !!o.quiet,
+          libs: libSource ? { 'docgen.py': libSource } : {},
         }, '*');
       });
     },
@@ -275,10 +295,14 @@
       const o = opts || {};
       await this.session();
       const files = (o.files || []).map((f) => ({ name: f.name, b64: toB64(f.bytes) }));
+      const libSource = await DocLib.get();
       const data = await this.request('/v1/exec', {
         method: 'POST',
         timeout: (o.timeout || 30000) + 15000,
-        body: { code: this.mapPaths(code), files, timeout: Math.round((o.timeout || 30000) / 1000), lang: o.lang || 'python' },
+        body: {
+          code: this.mapPaths(code), files, timeout: Math.round((o.timeout || 30000) / 1000), lang: o.lang || 'python',
+          libs: libSource ? { 'docgen.py': libSource } : {},
+        },
       });
       const outFiles = await this.fetchFiles(data.files);
       return {
@@ -391,6 +415,14 @@
     limitNote(reason) {
       const lim = this.serverLimits();
       return 'Браузерная песочница не справилась: ' + reason + '. Этот же код можно выполнить в расширенном режиме на сервере: до ' + lim.timeout + ' с, ' + lim.memory + ' МБ, любые pip-пакеты и файлы до ' + lim.file + ' МБ.';
+    },
+
+    /** Names of files whose size changed (or that are new) during a run. */
+    changedNames(before, after) {
+      const old = new Map((before || []).map((f) => [f.name, Number(f.size) || 0]));
+      return (after || [])
+        .filter((f) => f && f.name && old.get(f.name) !== (Number(f.size) || 0))
+        .map((f) => f.name);
     },
 
     async warmup() {
@@ -622,6 +654,7 @@
           confirmExtended: ctx && ctx.confirmExtended,
         });
         await global.Files.syncFromSandbox(chatId, res.files);
+        res.changed = this.changedNames(files, res.files);
         return { text: formatResult(res, limit), result: res, declined: !!res.declined };
       }
 

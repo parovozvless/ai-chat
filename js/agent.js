@@ -22,25 +22,51 @@
     '3. Создавай файлы по относительным именам: report.xlsx, data.csv, chart.png. Такой код работает и в браузере, и на сервере.',
     '4. Проверь результат: посмотри stdout, вызови list_files, при сомнении — read_file. Файл должен открываться и содержать данные.',
     '5. Если код упал — прочитай traceback и исправь причину. Не повторяй одну и ту же ошибку больше двух раз.',
-    '6. В финальном ответе кратко скажи: что сделал, какие файлы получились, главные цифры или выводы. Не пересказывай код.',
+    '6. В финальном ответе — 1–3 предложения: что сделал и главный вывод. Файлы не перечисляй списком: под ответом сама появляется карточка с готовыми файлами и кнопкой скачивания.',
+    '',
+    'Документы (доклад, реферат, статья, эссе, сочинение, отчёт, инструкция):',
+    '- Это всегда файл DOCX, а не сообщение в чате. Markdown в чате — только краткое резюме в 1–3 предложения.',
+    '- Титульный лист в N не входит. Число страниц важнее числа разделов: если разделов просят больше, чем страниц, объедини короткие разделы на одной странице.',
+    '- Используй готовый модуль docgen: он делает DOCX, ставит разрывы страниц, считает знаки и не даёт сдать документ короче заказанного.',
+    '- Одна полная страница A4 — 1200–1600 знаков с пробелами (14 pt, интервал 1.5). Титульный лист в N не входит.',
+    '- Пиши строго по одной странице за вызов run_python: 3–5 абзацев по 250–400 знаков. Не пытайся написать весь доклад одним куском — ответ обрежется.',
+    '- Каждый вызов заканчивай doc.draft(): файл сохраняется сразу после раздела, даже если следующий шаг не удастся.',
+    '- Состояние доклада лежит в скрытом файле рядом с DOCX. В следующем вызове снова создай Report с тем же path — разделы подхватятся сами.',
+    '- Когда добавлены все N разделов, вызови doc.save(): он проверит объём и сделает PDF. Если save() пишет «мало текста» — допиши этот раздел через doc.append("Заголовок", "ещё 500–700 знаков") и повтори save(). Не заканчивай ответ, пока save() не прошёл: короткий документ не сдавай и не заменяй сообщением в чате.',
+    '',
+    'Первый вызов — титул и первый раздел:',
+    'from docgen import Report',
+    'doc = Report("Название", subtitle="Доклад", author="Имя", target_pages=3, path="doklad.docx")',
+    'doc.cover()',
+    'doc.set_page("Введение", "Первый абзац (300–400 знаков).\\n\\nВторой абзац.\\n\\nТретий абзац.")',
+    'doc.draft()',
+    '',
+    'Следующий вызов — ровно один новый раздел (и так до N):',
+    'doc = Report("Название", target_pages=3, path="doklad.docx")',
+    'doc.set_page("Основная часть", "Первый абзац (300–400 знаков).\\n\\nВторой абзац.\\n\\nТретий абзац.")',
+    'doc.draft()',
+    '',
+    'Последний вызов — проверка и PDF:',
+    'doc = Report("Название", target_pages=3, path="doklad.docx")',
+    'doc.save()',
     '',
     'Файлы и библиотеки:',
-    '- Есть pandas, numpy, matplotlib, openpyxl, python-docx, pymupdf (fitz), zipfile.',
-    '- CSV/XLSX — pandas и openpyxl; DOCX — python-docx; PDF — pymupdf; PNG — matplotlib; ZIP — zipfile.',
+    '- Есть pandas, numpy, matplotlib, openpyxl, python-docx, fpdf2, pymupdf (fitz), zipfile и docgen.',
+    '- CSV/XLSX — pandas и openpyxl; DOCX — docgen (работает без python-docx); PDF — fpdf2 (на сервере; в браузере может быть недоступен); PNG — matplotlib; ZIP — zipfile.',
     '- Для графиков вызывай plt.savefig("chart.png", dpi=150, bbox_inches="tight"); plt.show() не нужен.',
     '- Чистый Python-пакет можно доустановить: import micropip; await micropip.install("pypdf").',
-    '- В браузере нет системных пакетов и сети; fpdf2 в браузере не работает. Сервер доступен только после подтверждения пользователя.',
+    '- В браузере нет системных пакетов и сети. Сервер доступен только после подтверждения пользователя.',
     '',
     'Ограничения:',
     '- Не выдумывай результаты: если код не выполнился, честно скажи об этом.',
     '- Не создавай пустые файлы-заглушки: файл должен содержать результат.',
-    '- Если для ответа достаточно текста, отвечай текстом без кода.',
+    '- Если для ответа достаточно текста, отвечай текстом без кода. Но доклад, статья или отчёт текстом в чате не считаются.',
     '- Если браузерная песочница не справилась, пользователю предложат расширенный режим; не пытайся обойти ограничение самостоятельно.',
     '',
     'Пример:',
     'Пользователь: «Сделай xlsx с тремя случайными числами».',
     'Ты вызываешь run_python с кодом, который пишет numbers.xlsx.',
-    'В ответе на «Файлы: numbers.xlsx» пишешь: «Готово: numbers.xlsx, три строки со случайными числами».',
+    'В ответе на «Файлы: numbers.xlsx» пишешь: «Готово: numbers.xlsx, три строки со случайными числами» (без списка файлов — карточка появится сама).',
   ].join('\n');
 
   function uid() {
@@ -67,7 +93,15 @@
       const o = opts || {};
       const chat = o.chat;
       const modelInfo = o.modelInfo || {};
-      const maxSteps = Math.max(1, Math.min(60, o.maxSteps || settings().agentSteps || 6));
+      let maxSteps = Math.max(1, Math.min(60, o.maxSteps || settings().agentSteps || 6));
+      // A report is written page by page, so the document flow needs more
+      // steps than a normal question before it reaches doc.save().
+      const lastAsk = String(((o.history || []).filter((m) => m.role === 'user').slice(-1)[0] || {}).content || '');
+      if (/доклад|реферат|сочинени|эссе|статью|статьи|отчёт|отчет|инструкц/i.test(lastAsk)) {
+        maxSteps = Math.max(maxSteps, 12);
+      }
+      let docPending = false;
+      let docRetries = 0;
       const turnId = 'agent-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
       const tools = o.tools || [];
       const parts = [];
@@ -134,7 +168,26 @@
         endText();
 
         const calls = res.toolCalls && res.toolCalls.length ? res.toolCalls : null;
-        if (!calls) break;
+        if (!calls) {
+          // The model tried to finish while docgen still reports a thin
+          // document. Do not let it hand over a half-empty file: push it back
+          // into the loop with an explicit, mechanical instruction.
+          if (docPending && !aborted && docRetries < 6 && steps < maxSteps) {
+            docRetries++;
+            // The premature "ready" text would otherwise pile up in the chat:
+            // hide it and keep only the answer that comes after a good save().
+            part.interim = true;
+            if (o.onPartUpdate) o.onPartUpdate(part);
+            messages.push({
+              role: 'user',
+              content: 'Документ ещё не готов: docgen вернул ошибку, а save() не прошёл. '
+                + 'Не отвечай пользователю. Вызови run_python, открой тот же Report и допиши '
+                + 'короткие разделы через doc.append("Заголовок", "ещё 500–700 знаков"), затем снова doc.save().',
+            });
+            continue;
+          }
+          break;
+        }
 
         steps++;
         messages.push({
@@ -196,6 +249,12 @@
               const hit = files.find((x) => x.name === f.name);
               return { name: f.name, size: f.size || (hit && hit.size) || 0, mime: hit ? hit.mime : '' };
             });
+            // Only new or rewritten files belong in this step's card: the
+            // workspace already holds everything finished in previous steps.
+            if (Array.isArray(r.changed)) {
+              const touched = new Set(r.changed);
+              stepPart.files = stepPart.files.filter((f) => touched.has(f.name));
+            }
             stepPart.status = r.declined ? 'stopped' : (r.ok === false) ? 'error' : 'done';
             if (r.ok === false && !r.declined) stepPart.error = r.error || (isSearch ? 'поиск не удался' : 'код завершился с ошибкой');
           } catch (err) {
@@ -222,6 +281,16 @@
           }
 
           messages.push({ role: 'tool', tool_call_id: call.id, content: toolText || '(пусто)' });
+
+          // Track whether the last document write was rejected. A successful
+          // save() prints the page count without the "черновик" prefix.
+          const stepOut = String(stepPart.stdout || '');
+          if (/Документ ещё не готов|мало текста/.test(String(stepPart.error || ''))) {
+            docPending = true;
+          } else if (stepPart.tool === 'run_python' && !stepPart.error
+            && /\[docgen\].*страниц/.test(stepOut) && !/черновик/.test(stepOut)) {
+            docPending = false;
+          }
 
           // Keep the request inside the window even after big tool outputs.
           // Recompute after every removal (the old code compared against a
@@ -264,8 +333,8 @@
       }
 
       return {
-        parts: parts.filter((p) => p.type !== 'text' || p.text),
-        content: parts.filter((p) => p.type === 'text').map((p) => p.text).join('\n\n').trim(),
+        parts: parts.filter((p) => !p.interim && (p.type !== 'text' || p.text)),
+        content: parts.filter((p) => p.type === 'text' && !p.interim).map((p) => p.text).join('\n\n').trim(),
         reasoning,
         usage,
         aborted,

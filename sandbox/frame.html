@@ -34,7 +34,8 @@
       'import sys, os\n' +
       'os.makedirs("' + DATA + '", exist_ok=True)\n' +
       'os.chdir("' + DATA + '")\n' +
-      'sys.path.insert(0, "' + DATA + '")\n'
+      'sys.path.insert(0, "' + DATA + '")\n' +
+      'sys.path.insert(0, "' + DATA + '/.docgen_lib")\n'
     );
     pyodide.setStdout({ batched: function (s) { out.stdout.push(s); } });
     pyodide.setStderr({ batched: function (s) { out.stderr.push(s); } });
@@ -62,7 +63,10 @@
       '    for dirpath, dirnames, filenames in os.walk(root):',
       '        dirnames[:] = [d for d in dirnames if not d.startswith(".") and d != "__pycache__"]',
       '        for name in filenames:',
-      '            if name.startswith("."): continue',
+      '            # docgen keeps a hidden state file; it must travel between runs',
+      '            # but stay out of the visible workspace.',
+      '            _state = name.startswith(".docgen-") and name.endswith(".json")',
+      '            if name.startswith(".") and not _state: continue',
       '            path = os.path.join(dirpath, name)',
       '            rel = os.path.relpath(path, root)',
       '            try:',
@@ -105,6 +109,34 @@
         '        _plt.close(_fig)',
       ].join('\n'));
     } catch (e) { /* matplotlib not used or failed: not fatal */ }
+  }
+
+  async function writeLibs(libs) {
+    var names = Object.keys(libs || {});
+    if (!names.length) return;
+    try { pyodide.FS.mkdirTree(DATA + '/.docgen_lib'); } catch (e) { /* exists */ }
+    for (var i = 0; i < names.length; i++) {
+      var name = String(names[i] || '');
+      if (!/^[A-Za-z0-9_.-]+$/.test(name) || name.length > 80) continue;
+      pyodide.FS.writeFile(DATA + '/.docgen_lib/' + name, String(libs[names[i]] || ''));
+    }
+  }
+
+  /** The Pyodide FS outlives a single run and even a single chat, so the
+      working folder is rebuilt from the chat's own files before each call.
+      Without this, files from an older chat reappear in a new one. */
+  async function resetData() {
+    try {
+      await pyodide.runPythonAsync([
+        'import os, shutil',
+        '_root = "' + DATA + '"',
+        'for _n in os.listdir(_root):',
+        '    if _n == ".docgen_lib":',
+        '        continue',
+        '    _p = os.path.join(_root, _n)',
+        '    shutil.rmtree(_p) if os.path.isdir(_p) else os.remove(_p)',
+      ].join('\n'));
+    } catch (e) { /* first run: folder does not exist yet */ }
   }
 
   async function writeFiles(files) {
@@ -164,6 +196,8 @@
     var error = '';
 
     try {
+      await resetData();
+      await writeLibs(msg.libs);
       await writeFiles(msg.files);
       if (!msg.quiet) status('run', '');
       try {

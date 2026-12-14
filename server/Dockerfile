@@ -8,7 +8,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 # unshare gives every run a network namespace without connectivity.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends util-linux bash \
+    && apt-get install -y --no-install-recommends util-linux bash fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /srv

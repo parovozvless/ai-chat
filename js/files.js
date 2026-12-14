@@ -30,7 +30,13 @@
     MAX_FILE,
     MAX_TOTAL,
 
-    async load(id) {
+    /** Hidden bookkeeping files (docgen report state) stay inside the chat but
+        are never shown to the user or to the model's list_files/read_file. */
+    isInternal(name) {
+      return /^\.docgen-[\w.-]+\.json$/i.test(String(name || ''));
+    },
+
+    async loadAll(id) {
       const key = id || chatId();
       if (cache[key]) return cache[key];
       const rows = await Store.listFiles(key);
@@ -41,8 +47,12 @@
       return cache[key];
     },
 
+    async load(id) {
+      return (await this.loadAll(id)).filter((f) => !this.isInternal(f.name));
+    },
+
     peek(id) {
-      return cache[id || chatId()] || [];
+      return (cache[id || chatId()] || []).filter((f) => !this.isInternal(f.name));
     },
 
     async refresh(id) {
@@ -53,7 +63,7 @@
     /** Replaces the workspace with what the sandbox reports (source of truth). */
     async syncFromSandbox(id, sandboxFiles) {
       const key = id || chatId();
-      const current = await this.load(key);
+      const current = await this.loadAll(key);
       const seen = new Set();
       const next = [];
       for (const f of sandboxFiles || []) {
@@ -67,6 +77,14 @@
         if (size > MAX_FILE) continue;
         next.push({ name: f.name, mime: guessMime(f.name), size, bytes: new Uint8Array(f.bytes), createdAt: Date.now(), source: 'run' });
       }
+      // Report state survives runs that do not touch docgen (and the fresh
+      // server working directory of the next call).
+      for (const f of current) {
+        if (this.isInternal(f.name) && !seen.has(f.name)) {
+          next.push(f);
+          seen.add(f.name);
+        }
+      }
       const removed = current.filter((c) => !seen.has(c.name));
       for (const f of removed) {
         await Store.deleteFile(key, f.name);
@@ -74,15 +92,15 @@
       }
       for (const f of next) await Store.putFile(key, f);
       cache[key] = next.sort((a, b) => a.name.localeCompare(b.name));
-      return cache[key];
+      return this.peek(key);
     },
 
     /** Files in the shape the sandbox expects before a run. */
     async forSandbox(id) {
-      const files = await this.load(id);
+      const files = await this.loadAll(id);
       return files
         .filter((f) => f.bytes && f.size <= MAX_FILE)
-        .map((f) => ({ name: f.name, bytes: f.bytes }));
+        .map((f) => ({ name: f.name, bytes: f.bytes, size: f.size }));
     },
 
     async addUpload(id, file) {
@@ -164,6 +182,17 @@
     async text(file, max) {
       const bytes = file.bytes.subarray(0, max || 200000);
       return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+    },
+
+    kindOf(name) {
+      const ext = String(name || '').toLowerCase().split('.').pop();
+      if (/^(png|jpe?g|gif|webp|svg|bmp|avif)$/.test(ext)) return 'image';
+      if (ext === 'pdf') return 'pdf';
+      if (/^(docx?|rtf|odt|pages)$/.test(ext)) return 'doc';
+      if (/^(xlsx?|csv|tsv|ods|numbers)$/.test(ext)) return 'sheet';
+      if (/^(zip|tar|gz|tgz|7z|rar|bz2|xz)$/.test(ext)) return 'archive';
+      if (/^(py|js|ts|jsx|tsx|html|css|json|xml|sql|sh|bash|ya?ml|ini|toml|ipynb)$/.test(ext)) return 'code';
+      return 'file';
     },
 
     isImage(file) { return /^image\//.test(file.mime || ''); },

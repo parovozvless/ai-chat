@@ -24,6 +24,9 @@
   }
 
   const UI = { $, el, esc, fmtNum, initials, ic, Icons: global.Icons };
+  const MAC = /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || '');
+  const MOD = MAC ? '⌘' : 'Ctrl';
+  const modKeys = (key) => `<kbd>${MOD}</kbd><kbd>${esc(key)}</kbd>`;
   const CFG = Object.assign({
     name: 'Groq Chat',
     assistant: 'Groq',
@@ -73,6 +76,8 @@
     else overlay.classList.remove('overlay--top');
     host.innerHTML = '';
     host.appendChild(node);
+    host.setAttribute('role', 'dialog');
+    host.setAttribute('aria-modal', 'true');
     overlayState = { node, onClose: o.onClose, prevFocus };
     const focusable = node.querySelector('input, textarea, button');
     if (o.autofocus !== false) setTimeout(() => { try { (focusable || node).focus({ preventScroll: true }); } catch (e) {} }, 40);
@@ -106,6 +111,23 @@
       e.preventDefault();
       e.stopPropagation();
       UI.closeOverlay();
+      return;
+    }
+    // Keep Tab inside the open dialog instead of walking into the page.
+    if (e.key === 'Tab' && overlayState) {
+      const nodes = Array.from(overlayState.node.querySelectorAll(
+        'a[href],button:not([disabled]),input:not([disabled]),textarea:not([disabled]),select:not([disabled]),[tabindex]:not([tabindex="-1"])'
+      )).filter((n) => n.offsetParent !== null || n === document.activeElement);
+      if (!nodes.length) return;
+      const first = nodes[0];
+      const last = nodes[nodes.length - 1];
+      if (e.shiftKey && (document.activeElement === first || !overlayState.node.contains(document.activeElement))) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (document.activeElement === last || !overlayState.node.contains(document.activeElement))) {
+        e.preventDefault();
+        first.focus();
+      }
     }
   }, true);
 
@@ -443,6 +465,7 @@
           </div>
           <button class="icon-btn" data-act="close" aria-label="Закрыть">${ic('close', 20)}</button>
         </div>
+        <div class="set-nav" id="setNav" aria-label="Разделы настроек"></div>
         <div class="sheet__body"><div class="settings" id="setBody"></div></div>
         <div class="sheet__footer">
           <button class="btn btn--text btn--danger" data-act="reset">${ic('refresh', 18)} Сбросить</button>
@@ -460,7 +483,7 @@
     }
 
     function section(title, icon, inner) {
-      return `<div class="set-group"><div class="set-group__title">${icon ? ic(icon, 14) : ''}${esc(title)}</div>${inner}</div>`;
+      return `<div class="set-group" data-set-title="${esc(title)}"><div class="set-group__title">${icon ? ic(icon, 14) : ''}${esc(title)}</div>${inner}</div>`;
     }
 
     function switchRow(key, title, desc) {
@@ -638,14 +661,26 @@
           <div class="about">
             <div><b>${esc(CFG.name)}</b> · v1.1 · ${esc(CFG.about)}</div>
             <div>${esc(CFG.aboutText)}</div>
-            <div class="kbdline"><span>Новый чат</span><span><kbd>⌘</kbd><kbd>N</kbd></span></div>
-            <div class="kbdline"><span>Команды</span><span><kbd>⌘</kbd><kbd>K</kbd></span></div>
-            <div class="kbdline"><span>Настройки</span><span><kbd>⌘</kbd><kbd>,</kbd></span></div>
-            <div class="kbdline"><span>Свернуть панель</span><span><kbd>⌘</kbd><kbd>B</kbd></span></div>
-            <div class="kbdline"><span>Экспорт чата</span><span><kbd>⌘</kbd><kbd>E</kbd></span></div>
+            <div class="kbdline"><span>Новый чат</span><span>${modKeys('N')}</span></div>
+            <div class="kbdline"><span>Команды</span><span>${modKeys('K')}</span></div>
+            <div class="kbdline"><span>Настройки</span><span>${modKeys(',')}</span></div>
+            <div class="kbdline"><span>Свернуть панель</span><span>${modKeys('B')}</span></div>
+            <div class="kbdline"><span>Экспорт чата</span><span>${modKeys('E')}</span></div>
           </div>
         `)}
       `;
+      const nav = node.querySelector('#setNav');
+      const groups = Array.from(body.querySelectorAll('.set-group'));
+      nav.innerHTML = groups.map((g, i) => `<button class="set-nav__btn" data-goto="${i}">${esc(g.getAttribute('data-set-title') || '')}</button>`).join('');
+      nav.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-goto]');
+        if (!b) return;
+        const target = groups[Number(b.getAttribute('data-goto'))];
+        if (!target) return;
+        nav.querySelectorAll('.set-nav__btn').forEach((x) => x.classList.remove('is-active'));
+        b.classList.add('is-active');
+        body.parentElement.scrollTo({ top: Math.max(0, target.offsetTop - body.offsetTop - 6), behavior: 'smooth' });
+      });
       bind();
     }
 

@@ -19,7 +19,7 @@
       blurb: 'Встроенная Gemma 4 E2B (Q8) — работает на нашем сервере, без ключа. Один запрос в минуту, остальные ждут в очереди.',
       caps: { streamUsage: false, local: true },
       fallback: [
-        { id: 'gemma-4-e2b-it-q8_0', name: 'Gemma 4 E2B IT (Q8_0, встроенная, iGPU)', context: 32768, vision: true, tools: true, reasoning: false, free: true },
+        { id: 'gemma-4-e2b-it-q8_0', name: 'Gemma 4 E2B IT (Q8_0, встроенная, iGPU)', context: 8192, vision: true, tools: true, reasoning: false, free: true },
       ],
     },
     {
@@ -241,10 +241,35 @@
     });
   }
 
+  // The built-in server may run on the same machine as the browser. A direct
+  // loopback probe is faster than the public HTTPS name and, unlike it, never
+  // enters a VPN or a local proxy. Probe once per page load and remember it.
+  let localDirect = false;
+  let localProbe = null;
+
+  function probeLocalDirect() {
+    if (localProbe) return localProbe;
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 1200);
+    localProbe = fetch('http://127.0.0.1:11435/v1/models', { signal: ctl.signal, cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        localDirect = !!(data && Array.isArray(data.models) && data.models.length);
+        return localDirect;
+      })
+      .catch(() => false)
+      .finally(() => {
+        clearTimeout(timer);
+        localProbe = null;
+      });
+    return localProbe;
+  }
+
   const Providers = {
     all: () => PROVIDERS,
     get(id) { return byId[id] || PROVIDERS[0]; },
     current() { return this.get(store() && store().provider); },
+    probeLocalDirect,
 
     key(id) {
       const s = store();
@@ -259,10 +284,13 @@
       const custom = s && s.localBaseUrl ? String(s.localBaseUrl).trim() : '';
       if (p.id === 'local') {
         const host = (global.location && location.hostname) || '';
+        const isPublicDefault = !custom || custom.includes('mgeparovoz.duckdns.org') || custom.includes('trycloudflare.com');
+        // The model server is reachable on this machine: talk to it directly.
+        // This bypasses VPN tunnels and local proxies that cannot hairpin home.
+        if (localDirect && isPublicDefault) return 'http://127.0.0.1:11435/v1';
         // When opened on the host itself, use the local queue proxy (it has the
         // same rate limit and streaming behaviour as the public endpoint).
         if (host === 'localhost' || host === '127.0.0.1') {
-          const isPublicDefault = !custom || custom.includes('mgeparovoz.duckdns.org') || custom.includes('trycloudflare.com');
           if (isPublicDefault) return 'http://127.0.0.1:11435/v1';
           return custom.replace(/\/+$/, '');
         }
@@ -350,6 +378,7 @@
     async activate(id) {
       const s = store();
       if (!s) return;
+      if (id === 'local') await this.probeLocalDirect();
       s.provider = id;
       const models = await this.listModels(id, false).catch(() => this.fallbackModels(id));
       const current = models.find((m) => m.id === s.model);

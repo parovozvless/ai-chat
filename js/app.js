@@ -8,6 +8,10 @@
   const ic = UI.ic;
   const fmt = UI.fmtNum;
   const settings = () => Store.state.settings;
+  // macOS shows ⌘, everyone else Ctrl. Decide once from the platform.
+  const IS_MAC = /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || '');
+  const MOD = IS_MAC ? '⌘' : 'Ctrl';
+  const SHIFT = IS_MAC ? '⇧' : 'Shift';
   const CFG = Object.assign({
     name: 'Groq Chat',
     sub: 'личный клиент',
@@ -300,7 +304,7 @@
       const hint = $('#composerHint');
       if (!hint) return;
       if (state.streaming) hint.textContent = 'Генерация… Esc — остановить';
-      else hint.textContent = settings().enterToSend ? 'Enter — отправить · Shift+Enter — строка' : '⌘ или Ctrl + Enter — отправить';
+      else hint.textContent = settings().enterToSend ? `Enter — отправить · ${SHIFT}+Enter — строка` : `${MOD}+Enter — отправить`;
       const ta = $('#input');
       const count = $('#counter');
       const len = ta.value.length;
@@ -377,7 +381,12 @@
     }
     if (u.total_tokens) bits.push(`<span class="stat">${ic('cpu', 13)} ${fmt(u.total_tokens)} токенов</span>`);
     if (msg.steps) bits.push(`<span class="stat">${ic('code', 13)} ${msg.steps} ${plural(msg.steps, 'шаг', 'шага', 'шагов')}</span>`);
-    const fileCount = (msg.parts || []).reduce((n, p) => n + (p.type === 'tool' ? (p.files || []).length : 0), 0);
+    const seen = new Set();
+    (msg.parts || []).forEach((p) => {
+      if (p.type !== 'tool') return;
+      (p.files || []).forEach((f) => { if (f && f.name && !Files.isInternal(f.name)) seen.add(f.name); });
+    });
+    const fileCount = seen.size;
     if (fileCount) bits.push(`<span class="stat">${ic('file', 13)} ${fileCount} ${plural(fileCount, 'файл', 'файла', 'файлов')}</span>`);
     const sourceCount = collectSources(msg.parts).length;
     if (sourceCount) bits.push(`<span class="stat">${ic('globe', 13)} ${sourceCount} ${plural(sourceCount, 'источник', 'источника', 'источников')}</span>`);
@@ -409,15 +418,28 @@
     return 'в очереди';
   }
 
-  function stepFilesHTML(part) {
-    const files = (part.files || []).filter((f) => f && f.name);
-    if (!files.length) return '';
-    return `<div class="step__files">${files.map((f) => `<button class="filechip" data-action="download-file" data-file="${esc(f.name)}" title="Скачать ${esc(f.name)}">
-      <span class="filechip__icon">${ic('file', 16)}</span>
+  function fileChipHTML(f) {
+    const kind = Files.kindOf(f.name);
+    const icon = kind === 'doc' ? 'doc' : kind === 'pdf' ? 'doc' : kind === 'sheet' ? 'sheet' : kind === 'image' ? 'image' : kind === 'archive' ? 'archive' : kind === 'code' ? 'code' : 'file';
+    return `<button class="filechip" data-action="download-file" data-file="${esc(f.name)}" title="Скачать ${esc(f.name)}">
+      <span class="filechip__icon is-${kind}">${ic(icon, 16)}</span>
       <span class="filechip__name">${esc(f.name)}</span>
       <span class="filechip__size">${f.size ? esc(Files.human(f.size)) : ''}</span>
       <span class="filechip__dl">${ic('download', 14)}</span>
-    </button>`).join('')}</div>`;
+    </button>`;
+  }
+
+  function stepFilesHTML(part, msg) {
+    // Internal docgen state travels between sandbox calls but is not a deliverable.
+    const files = (part.files || []).filter((f) => f && f.name && !Files.isInternal(f.name));
+    if (!files.length) return '';
+    // Avoid repeating the same file chip on every step: show it on the last
+    // step that produced/changed it.
+    const parts = (msg && msg.parts) || [];
+    const later = parts.slice(parts.indexOf(part) + 1);
+    const fresh = files.filter((f) => !later.some((p) => p && p.type === 'tool' && (p.files || []).some((x) => x && x.name === f.name)));
+    if (!fresh.length) return '';
+    return fresh.map(fileChipHTML).join('');
   }
 
   function sourceHost(url) {
@@ -486,7 +508,8 @@
     </div>`;
   }
 
-  function stepCardHTML(part) {
+  function stepCardHTML(part, opts) {
+    const o = opts || {};
     const meta = TOOL_META[part.tool] || { label: part.tool || 'Инструмент', icon: 'code', lang: '' };
     const code = part.code || '';
     const open = part.open === true || part.status === 'running' || part.status === 'error';
@@ -503,6 +526,9 @@
       : part.tool === 'web_search' ? `Запрос: ${esc(part.args && part.args.query || '')}${part.args && part.args.topic && part.args.topic !== 'general' ? ' · ' + esc(part.args.topic) : ''}`
       : part.tool === 'open_url' ? `Страница: ${esc(part.args && part.args.url || '')}`
       : '';
+    // Produced files stay visible even when the step is collapsed — a report
+    // should not require expanding the code log to find its DOCX.
+    const filesHTML = stepFilesHTML(part, opts && opts.msg);
     return `<div class="step ${open ? 'is-open' : ''} step--${esc(part.status || 'queued')}" data-step="${esc(part.id)}">
       <button class="step__head" type="button" data-action="toggle-step">
         <span class="step__icon">${ic(meta.icon, 15)}</span>
@@ -513,25 +539,25 @@
         <span class="step__meta">${part.engine === 'remote' ? 'blitz' : part.engine === 'local' ? 'браузер' : part.engine === 'web' ? 'интернет' : ''}</span>
         <span class="step__chev">${ic('expand-more', 16)}</span>
       </button>
+      ${filesHTML ? `<div class="step__files step__files--always">${filesHTML}</div>` : ''}
       <div class="step__body">
         ${argLine ? `<div class="step__arg">${argLine}</div>` : ''}
         ${code ? `<div class="codeblock codeblock--step">
-          <div class="codeblock__head"><span class="codeblock__lang">${esc(meta.lang || 'код')}</span><span class="codeblock__tools"><button class="codeblock__run" type="button" data-run-code="${esc(meta.lang || 'python')}" aria-label="Выполнить ещё раз">Ещё раз</button><button class="codeblock__copy" type="button" aria-label="Copy code">Копировать</button></span></div>
+          <div class="codeblock__head"><span class="codeblock__lang">${esc(meta.lang || 'код')}</span><span class="codeblock__tools"><button class="codeblock__run" type="button" data-run-code="${esc(meta.lang || 'python')}" aria-label="Выполнить ещё раз">Ещё раз</button><button class="codeblock__copy" type="button" aria-label="Скопировать код">Копировать</button></span></div>
           <pre><code>${esc(code)}</code></pre>
         </div>` : ''}
         ${out.join('')}
         ${stepSourcesHTML(part)}
-        ${stepFilesHTML(part)}
       </div>
     </div>`;
   }
 
-  function partHTML(part, streaming) {
+  function partHTML(part, streaming, msg) {
     if (!part) return '';
     if (part.type === 'text') {
       return `<div class="md" data-part="${esc(part.id)}">${mdHTML(part.text || '')}${streaming && part.done === false ? '<span class="caret"></span>' : ''}</div>`;
     }
-    if (part.type === 'tool') return stepCardHTML(part);
+    if (part.type === 'tool') return stepCardHTML(part, { msg });
     return '';
   }
 
@@ -539,12 +565,7 @@
     const o = opts || {};
     if (msg.role === 'user') {
       const atts = (msg.attachments || []).map((a) => `<img src="${esc(a.dataUrl)}" alt="${esc(a.name || 'изображение')}" data-action="open-image">`).join('');
-      const files = (msg.files || []).map((f) => `<button class="filechip" data-action="download-file" data-file="${esc(f.name)}" title="Скачать ${esc(f.name)}">
-        <span class="filechip__icon">${ic('file', 16)}</span>
-        <span class="filechip__name">${esc(f.name)}</span>
-        <span class="filechip__size">${f.size ? esc(Files.human(f.size)) : ''}</span>
-        <span class="filechip__dl">${ic('download', 14)}</span>
-      </button>`).join('');
+      const files = (msg.files || []).map(fileChipHTML).join('');
       return `<article class="msg msg--user" data-msg="${esc(msg.id)}">
         <div class="msg__head"><span class="msg__meta">Вы · ${timeOf(msg.createdAt)}</span></div>
         <div class="msg__body">
@@ -567,7 +588,7 @@
       body.push(`<div class="msg__error">${ic('alert', 20)}<div><strong>Не получилось</strong>${esc(msg.error)}${msg.status === 401 ? `<br><button data-action="open-settings">${ic('key', 15)} Открыть настройки</button>` : ''}<br><button data-action="regenerate">${ic('refresh', 15)} Попробовать снова</button></div></div>`);
     }
     if (msg.parts && msg.parts.length) {
-      msg.parts.forEach((p) => body.push(partHTML(p, msg.streaming)));
+      msg.parts.forEach((p) => body.push(partHTML(p, msg.streaming, msg)));
       if (msg.streaming && !msg.content && !msg.parts.some((p) => p.type === 'text' && p.text)) {
         const last = msg.parts[msg.parts.length - 1];
         if (last && last.type === 'tool' && last.status === 'running') {
@@ -938,11 +959,16 @@
     }
 
     (msg.parts || []).forEach((part) => {
+      if (part.interim) {
+        const stale = body.querySelector(`[data-part="${cssEsc(part.id)}"]`);
+        if (stale) stale.remove();
+        return;
+      }
       if (part.type === 'text') {
         let node = body.querySelector(`[data-part="${cssEsc(part.id)}"]`);
         if (!node) {
           const tmp = document.createElement('div');
-          tmp.innerHTML = partHTML(part, msg.streaming);
+          tmp.innerHTML = partHTML(part, msg.streaming, msg);
           node = tmp.firstElementChild;
           body.appendChild(node);
           node.__src = part.text;
@@ -955,13 +981,13 @@
         const node = body.querySelector(`[data-step="${cssEsc(part.id)}"]`);
         if (!node) {
           const tmp = document.createElement('div');
-          tmp.innerHTML = stepCardHTML(part);
+          tmp.innerHTML = stepCardHTML(part, { msg });
           const fresh = tmp.firstElementChild;
           fresh.__sig = sig;
           body.appendChild(fresh);
         } else if (node.__sig !== sig) {
           const tmp = document.createElement('div');
-          tmp.innerHTML = stepCardHTML(part);
+          tmp.innerHTML = stepCardHTML(part, { msg });
           const fresh = tmp.firstElementChild;
           fresh.__sig = sig;
           node.replaceWith(fresh);
@@ -1050,12 +1076,20 @@
           maxSteps: settings().agentSteps || 6,
           signal: state.controller.signal,
           confirmExtended,
-          onPart: () => scheduleAgentPaint(),
+          // Parts are mutated during the turn: add them as they appear so a
+          // long report shows its steps live instead of a bare "thinking".
+          onPart: (part) => {
+            if (part && placeholder.parts.indexOf(part) < 0) placeholder.parts.push(part);
+            scheduleAgentPaint();
+          },
           onDelta: () => {
             if (placeholder.retry) setRetryStatus(placeholder, null);
             scheduleAgentPaint();
           },
-          onPartUpdate: () => scheduleAgentPaint(),
+          onPartUpdate: (part) => {
+            if (part && placeholder.parts.indexOf(part) < 0) placeholder.parts.push(part);
+            scheduleAgentPaint();
+          },
           onReasoning: (text) => {
             if (placeholder.retry) setRetryStatus(placeholder, null);
             placeholder.reasoning = text;
@@ -1498,13 +1532,17 @@
         list.innerHTML = `<div class="model-list-empty">Пока пусто. Попросите модель сделать файл или загрузите свой — код в песочнице увидит его в /mnt/data.</div>`;
         return;
       }
-      list.innerHTML = files.map((f) => `<div class="filerow" data-name="${esc(f.name)}">
-        <span class="filerow__icon">${Files.isImage(f) ? ic('image', 18) : ic('file', 18)}</span>
+      list.innerHTML = files.map((f) => {
+        const kind = Files.kindOf(f.name);
+        const icon = kind === 'doc' || kind === 'pdf' ? 'doc' : kind === 'sheet' ? 'sheet' : kind === 'image' ? 'image' : kind === 'archive' ? 'archive' : kind === 'code' ? 'code' : 'file';
+        return `<div class="filerow" data-name="${esc(f.name)}">
+        <span class="filerow__icon is-${kind}">${ic(icon, 18)}</span>
         <span class="filerow__text"><span class="filerow__name">${esc(f.name)}</span><span class="filerow__meta">${esc(Files.human(f.size))}${f.source === 'upload' ? ' · загружен' : ''}</span></span>
-        <button class="icon-btn" data-file-act="preview" title="Открыть">${ic('external', 17)}</button>
-        <button class="icon-btn" data-file-act="download" title="Скачать">${ic('download', 17)}</button>
-        <button class="icon-btn" data-file-act="delete" title="Удалить">${ic('trash', 17)}</button>
-      </div>`).join('');
+        <button class="icon-btn" data-file-act="preview" title="Открыть" aria-label="Открыть ${esc(f.name)}">${ic('external', 17)}</button>
+        <button class="icon-btn" data-file-act="download" title="Скачать" aria-label="Скачать ${esc(f.name)}">${ic('download', 17)}</button>
+        <button class="icon-btn" data-file-act="delete" title="Удалить" aria-label="Удалить ${esc(f.name)}">${ic('trash', 17)}</button>
+      </div>`;
+      }).join('');
     }
 
     list.addEventListener('click', async (e) => {
@@ -1519,6 +1557,7 @@
       if (act === 'preview') filePreview(file);
       if (act === 'download') Files.download(chat.id, file);
       if (act === 'delete') {
+        if (!(await UI.confirm({ title: 'Удалить файл?', text: name, confirmText: 'Удалить', danger: true }))) return;
         await Files.remove(chat.id, name);
         render();
         updateFilesButton();
@@ -1612,6 +1651,10 @@
           const hit = saved.find((x) => x.name === f.name);
           return { name: f.name, size: f.size || (hit && hit.size) || 0 };
         });
+        if (Array.isArray(res.changed)) {
+          const touched = new Set(res.changed);
+          part.files = part.files.filter((f) => touched.has(f.name));
+        }
         part.status = res.declined || res.ok !== false ? 'done' : 'error';
       }
     } catch (err) {
@@ -1647,12 +1690,12 @@
 
   function openPalette() {
     const items = [];
-    items.push({ group: 'Действия', label: 'Новый чат', icon: 'edit', sub: '⌘N', run: newChat });
+    items.push({ group: 'Действия', label: 'Новый чат', icon: 'edit', sub: `${MOD}N`, run: newChat });
     items.push({ group: 'Действия', label: 'Выбрать модель', icon: 'bolt', sub: modelName(currentModelId()), run: openModelPicker });
-    items.push({ group: 'Действия', label: 'Настройки', icon: 'tune', sub: '⌘,', run: openSettings });
+    items.push({ group: 'Действия', label: 'Настройки', icon: 'tune', sub: `${MOD},`, run: openSettings });
     items.push({ group: 'Действия', label: isDark() ? 'Светлая тема' : 'Тёмная тема', icon: isDark() ? 'sun' : 'moon', run: cycleTheme });
-    items.push({ group: 'Действия', label: 'Свернуть / показать панель', icon: 'panel-left', sub: '⌘B', run: toggleSidebar });
-    items.push({ group: 'Действия', label: 'Экспорт чата в Markdown', icon: 'download', sub: '⌘E', run: () => exportChat() });
+    items.push({ group: 'Действия', label: 'Свернуть / показать панель', icon: 'panel-left', sub: `${MOD}B`, run: toggleSidebar });
+    items.push({ group: 'Действия', label: 'Экспорт чата в Markdown', icon: 'download', sub: `${MOD}E`, run: () => exportChat() });
     items.push({ group: 'Действия', label: 'Скачать все чаты', icon: 'download', run: exportAll });
     Store.state.chats.slice(0, 8).forEach((c) => {
       items.push({ group: 'Чаты', label: c.title, icon: 'message', sub: new Date(c.updatedAt).toLocaleDateString('ru-RU'), run: () => selectChat(c.id) });
@@ -1996,9 +2039,17 @@
     try {
     global.__INIT_STEPS__ = 'hydrate';
     UI.Icons.hydrate(document);
+    $$('[data-mod]').forEach((el) => {
+      const key = el.getAttribute('data-mod');
+      el.textContent = IS_MAC ? '⌘' + key : 'Ctrl ' + key;
+    });
     global.__INIT_STEPS__ = 'store';
     await Store.init();
     global.__INIT_STEPS__ = 'store-ok:' + !!Store.state;
+    // Check whether the built-in model server runs on this machine before the
+    // first model list request, so a VPN/proxy cannot swallow it.
+    global.__INIT_STEPS__ = 'local-probe';
+    try { await Providers.probeLocalDirect(); } catch (e) { /* not local */ }
     if (global.__GROQ_NATIVE__) document.body.classList.add('is-native');
     applySettings({});
     Renderer.all();
